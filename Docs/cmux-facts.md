@@ -1,0 +1,385 @@
+# cmux facts (probed 2026-11-30)
+
+Observed behaviour of the installed cmux, recorded by Task 2 so later tasks build
+on facts instead of guesses. Where this file differs from an earlier plan,
+this file records what was observed.
+
+Task numbers, decision labels (C…, K…) and "the plan" or "the brief" refer to
+the private development plans, which are not part of this repository.
+
+- Version: `cmux --version` → `cmux 0.64.4 (84) [e78478b71]`.
+- Probe workspaces: `cmux-work-probe` and `cmux-work-probe-home`, created with
+  `--focus false` and a `mktemp -d` directory as cwd (shown below as `<tmp>`).
+  Both were closed at the end (see F8).
+- Sanitizing: real UUIDs are shown as `<UUID>`, the home directory as `~`, the
+  temp directory as `<tmp>`, the shell prompt's user and host as `user@host`.
+  Titles of the user's own workspaces and surfaces are not reproduced.
+- Probe harness note: the shell used for probing was zsh, which does not
+  word-split an unquoted `$var`. A first F5 attempt passed `"--action pin"` as
+  one argument and cmux answered `Error: invalid_params: Unknown workspace
+  action` (exit 1). That was the harness, not cmux; every command below passed
+  each flag as its own argument (as `cmuxwork.cmux.run` will, via an argv list).
+
+## F1 tree JSON
+
+Command: `cmux --id-format both tree --all --json`
+Exit code: `0`
+
+Observed key structure (every key present on every object of that kind):
+
+```
+<root>                               active, caller, windows
+caller / active                      is_browser_surface, pane_id, pane_ref, surface_id, surface_ref,
+                                     surface_type, tab_id, tab_ref, window_id, window_ref,
+                                     workspace_id, workspace_ref
+windows[]                            active, current, id, index, key, ref, selected_workspace_id,
+                                     selected_workspace_ref, visible, workspace_count, workspaces
+windows[].workspaces[]               active, description, id, index, panes, pinned, ref, selected, title
+windows[].workspaces[].panes[]       active, focused, id, index, ref, selected_surface_id,
+                                     selected_surface_ref, surface_count, surface_ids, surface_refs,
+                                     surfaces
+...panes[].surfaces[]                active, focused, here, id, index, index_in_pane, pane_id,
+                                     pane_ref, ref, selected, selected_in_pane, title, tty, type, url
+```
+
+Confirms Task 3's tree shape: workspaces have `id`, `ref`, `title`,
+`description`, `pinned`, `panes[]`; surfaces have `id`, `ref`, `title`, `tty`,
+`type`, `pane_ref`.
+
+Value facts:
+- IDs are upper-case UUIDs; refs look like `window:1`, `workspace:2`, `pane:5`,
+  `surface:9`, `tab:4`.
+- `description` is `null` when unset, a string when set; `pinned` is a boolean.
+- `tty` is the bare form (`"ttys011"`, no `/dev/`). It is `null` right after a
+  workspace is created and is filled in once the shell has started (about 1 s).
+- A new terminal surface's `title` is `"Terminal"`; once the shell runs it
+  becomes the abbreviated cwd (for example `"…/T/tmp.XXXXXXXX"`).
+- The workspace colour is NOT in the tree JSON (no colour key at any level);
+  it shows in `sidebar-state` as `color=`.
+- A surface's `type` is `"terminal"`; `url` is `null` for terminals.
+- The order of `workspaces[]` is sidebar order. A workspace created with
+  `--focus false` is inserted directly after the selected workspace (observed:
+  `[A]` → create probe → `[A, probe]` → create probe-home → `[A, probe-home, probe]`).
+
+A sanitized capture (two probe workspaces plus the user's one, hand-extended
+with a second surface in one pane) is `tests/fixtures/tree.json`.
+
+## F2 sidebar state
+
+Command: `cmux sidebar-state`
+Exit code: `0`
+Output (verbatim apart from ids and the home path):
+
+```
+tab=<UUID>
+color=none
+cwd=~/Desktop/Code
+focused_cwd=~/Desktop/Code
+focused_panel=<UUID>
+git_branch=none
+pr=none
+pr_label=none
+ports=none
+progress=none
+status_count=1
+  claude_code=Running icon=bolt.fill color=#4C8DFF
+meta_block_count=0
+log_count=0
+```
+
+- `tab=` holds the workspace's UUID (it equals `$CMUX_WORKSPACE_ID`).
+- With no `--workspace` it reports `$CMUX_WORKSPACE_ID`. Task 3's form
+  `cmux sidebar-state --workspace <ref>` also works for another workspace:
+  `cmux sidebar-state --workspace workspace:2` on the probe → exit `0`, with
+  `color=#A04000` (after F5's set-color), `cwd=<tmp>`, `status_count=0` and no
+  indented status lines.
+
+Saved as `tests/fixtures/sidebar_state.txt` with ids replaced by fakes.
+
+## F3 project layout
+
+Command:
+
+```
+cmux new-workspace --name cmux-work-probe --cwd <tmp> --focus false --layout '{"direction": "horizontal", "split": 0.6, "children": [{"pane": {"surfaces": [{"type": "terminal", "command": "echo probe-left"}]}}, {"pane": {"surfaces": [{"type": "terminal"}]}}]}'
+```
+
+Exit code: `0`
+Stdout: `OK workspace:2` (stderr empty). The new workspace's ref is the text
+after `OK `.
+
+`tree` afterwards: one workspace titled `cmux-work-probe` with two panes
+(`pane:5` holding `surface:9`, `pane:6` holding `surface:10`), each one
+terminal surface; `selected` false; the previously selected workspace stayed
+selected.
+
+The layout surface's `command` did NOT run; see Deviations D1.
+
+## F4 single-pane layout
+
+Command:
+
+```
+cmux new-workspace --name cmux-work-probe-home --cwd <tmp> --focus false --layout '{"pane": {"surfaces": [{"type": "terminal", "command": "echo probe-home"}]}}'
+```
+
+Exit code: `0`
+Stdout: `OK workspace:3`
+
+`tree` afterwards: `cmux-work-probe-home` with one pane holding one terminal
+surface. A bare `pane` root is accepted.
+
+The layout `command` did not run (D1). The brief's fallback form was also
+tried: `cmux new-workspace --name cmux-work-probe-home --cwd <tmp> --focus false
+--command "touch <tmp>/cmd-ran"` → exit `0`, stdout `OK workspace:5`. That
+command does run, but only when the workspace is first shown (D1).
+
+## F5 workspace actions
+
+Commands (on the probe, `workspace:2`), each exit `0`:
+
+```
+cmux workspace-action --workspace workspace:2 --action pin
+  → OK action=pin workspace=workspace:2 window=window:1
+cmux workspace-action --workspace workspace:2 --action set-color --color Orange
+  → OK action=set_color workspace=workspace:2 window=window:1 color=#A04000
+cmux workspace-action --workspace workspace:2 --action set-description --description probe
+  → OK action=set_description workspace=workspace:2 window=window:1
+cmux workspace-action --workspace workspace:2 --action move-top
+  → OK action=move_top workspace=workspace:2 window=window:1 index=0
+```
+
+`tree` afterwards: the probe has `"pinned": true`, `"description": "probe"`,
+`"index": 0` and is first in `workspaces[]`. The user's workspace was
+unchanged (`pinned` false, `description` null).
+
+Also observed (during F8): `cmux workspace-action --workspace workspace:2
+--action unpin` → exit `0`, `OK action=unpin workspace=workspace:2 window=window:1`.
+
+## F6 select
+
+Selected workspace before: `workspace:1` (from `windows[0].selected_workspace_ref`).
+
+```
+cmux select-workspace --workspace workspace:2   → exit 0, stdout "OK workspace:2"
+  tree: selected_workspace_ref = workspace:2
+cmux select-workspace --workspace workspace:1   → exit 0, stdout "OK workspace:1"
+  tree: selected_workspace_ref = workspace:1
+```
+
+The original workspace was selected again.
+
+## F7 send and key
+
+Target: the probe's plain-shell surface `surface:10` in `workspace:2`.
+
+```
+cmux send --surface surface:10 -- "echo probe-typed"   → exit 0, stdout "OK surface:10 workspace:2"
+cmux send-key --surface surface:10 enter               → exit 0, stdout "OK surface:10 workspace:2"
+cmux read-screen --surface surface:10                  → exit 0
+```
+
+Screen text (non-empty lines):
+
+```
+Last login: <date> on ttys000
+You have mail.
+user@host tmp.XXXXXXXX % echo probe-typed
+probe-typed
+user@host tmp.XXXXXXXX %
+```
+
+`probe-typed` appears on its own output line. The key name accepted for Enter
+is `enter`.
+
+These three commands succeeded ONLY because `$CMUX_WORKSPACE_ID` was set to
+the probe workspace's id for this step. Without that, each one fails; see
+Deviations D2.
+
+## F8 close
+
+```
+cmux close-workspace --workspace workspace:6      (cmux-work-probe-home, unpinned)
+  → exit 0, stdout "OK workspace:6"
+cmux close-workspace --workspace workspace:2      (cmux-work-probe, pinned in F5)
+  → exit 1, "Error: protected: Pinned workspaces can't be closed while pinned. Unpin the workspace first."
+cmux workspace-action --workspace workspace:2 --action unpin
+  → exit 0
+cmux close-workspace --workspace workspace:2
+  → exit 0, stdout "OK workspace:2"
+```
+
+Workspace count for `cmux-work-probe` → `0`; for `cmux-work-probe-home` → `0`.
+The window was left with its original single workspace, selected, unpinned,
+no description. (While the probe was investigated, probe-home was closed and
+recreated with the same title three times, `workspace:3` → `:4` → `:5` → `:6`;
+each `close-workspace` of an unpinned probe exited `0`.)
+
+See Deviations D3.
+
+## F9 config validate
+
+Command: `cmux config validate` (read-only)
+Exit code: `0`
+Output (baseline for Task 13):
+
+```
+cmux config doctor
+OK primary: ~/.config/cmux/cmux.json
+  path: ~/.config/cmux/cmux.json
+  bytes: 6796
+  keys: $schema, schemaVersion
+  JSONC syntax is valid
+
+Docs: https://cmux.com/docs/configuration#cmux-json
+Schema: https://raw.githubusercontent.com/manaflow-ai/cmux/main/web/data/cmux.schema.json
+Reload: cmux reload-config
+```
+
+`validate`, `check` and `doctor` are aliases (`cmux config --help`); it accepts
+`--path <path>` to check another file. It checks JSONC syntax only.
+
+## F10 colour names
+
+Command: `cmux workspace-action --help`
+Exit code: `0`
+"Named colors" section, verbatim:
+
+```
+Named colors:
+  Red, Crimson, Orange, Amber, Olive, Green, Teal, Aqua,
+  Blue, Navy, Indigo, Purple, Magenta, Rose, Brown, Charcoal
+```
+
+All sixteen names match the brief's list, so every name in Task 5's
+`HOME_COLOR` (Charcoal) and `COLOR_ORDER` (Orange, Teal, Magenta, Amber, Aqua,
+Indigo, Olive, Rose, Navy, Brown, Crimson, Red, Green, Purple, Blue) is
+accepted. `--color` also takes
+`#RRGGBB`; `set-color Orange` stores and reports `#A04000`.
+
+Actions listed by the same help: `pin | unpin`, `rename | clear-name`,
+`set-description | clear-description`, `move-up | move-down | move-top`,
+`close-others | close-above | close-below`, `mark-read | mark-unread`,
+`set-color | clear-color`.
+
+## Deviations from the plan
+
+### D1. A layout surface's `command` does not run (affects Tasks 9 and 13)
+
+Observed: in three separate trials the `command` of a layout surface never
+executed: `echo probe-left` (F3, two-pane layout), `echo probe-home` (F4), and
+`touch <tmp>/home-ran` (single-pane layout; no file appeared, not even after
+the workspace was selected and shown for 4 s). The terminal opened as a plain
+login shell, and `ps` on its tty showed only `login` and `-zsh`.
+`new-workspace` still exits `0`, so the failure is silent.
+
+What does work:
+- `cmux new-workspace --name <n> --cwd <cwd> --focus false --command "<text>"`
+  (no layout) types `<text>` and Enter into the single terminal, but only
+  when the workspace is first shown (selected). Nothing ran while it stayed
+  hidden.
+- `cmux send --workspace <ws_ref> --surface <surface_ref> -- "<text>"` then
+  `cmux send-key --workspace <ws_ref> --surface <surface_ref> enter` on a
+  never-shown workspace both exit `0`; the text is queued and runs when the
+  workspace is first shown. Observed with `touch <tmp>/send-ran`: no file
+  while hidden, file present after `select-workspace`.
+
+Recorded form for later tasks: create the workspace with the layout with no
+`command` keys (`{"type": "terminal"}` only), take the surface refs from
+`tree`, then start the command with `send --workspace <ws_ref> --surface
+<surface_ref> -- <command>` plus `send-key --workspace <ws_ref> --surface
+<surface_ref> enter`. The command starts when the workspace is first shown.
+
+Not tested: whether a layout `command` runs under `--focus true` (the probe
+was limited to `--focus false` so the user's window was not taken over).
+
+### D2. `send`, `send-key` and `read-screen` need `--workspace` (affects Task 3 and its callers)
+
+Observed: these commands resolve `--surface` inside `--workspace`, which
+defaults to `$CMUX_WORKSPACE_ID` (the caller's workspace). When the surface
+belongs to another workspace they fail with exit `1` and
+`Error: invalid_params: Surface is not a terminal`:
+
+```
+cmux read-screen --surface surface:9                             → exit 1 (surface in another workspace)
+cmux read-screen --surface <surface UUID>                        → exit 1 (a UUID does not help)
+cmux read-screen --workspace workspace:2 --surface surface:9     → exit 0
+cmux send --surface surface:10 -- "echo probe-mismatch"          → exit 1 (default workspace was another probe)
+cmux send-key --surface surface:10 enter                         → exit 1
+```
+
+Recorded argv for Task 3 (replaces the plan's forms):
+
+| Function | argv after `cmux_bin()` |
+|---|---|
+| `send_text` | `send --workspace <workspace_ref> --surface <surface_ref> -- <text>` |
+| `send_key` | `send-key --workspace <workspace_ref> --surface <surface_ref> <key>` (Enter is `enter`) |
+
+`sidebar-state --workspace <ref>` already takes the workspace and works across
+workspaces (F2).
+
+### D3. A pinned workspace cannot be closed (affects Tasks 11 and 13, anything that closes a project)
+
+Observed: `cmux close-workspace --workspace <ref>` on a pinned workspace exits
+`1` with `Error: protected: Pinned workspaces can't be closed while pinned.
+Unpin the workspace first.` and leaves it open.
+
+Recorded form: before closing a pinned workspace, run `cmux workspace-action
+--workspace <ref> --action unpin` (exit `0`), then `close-workspace`.
+
+## Later observations (2026-11-30)
+
+Found on the first live run of the status board (affects Task 4,
+`cmuxwork/sessions.py`).
+
+- **Event session ids carry a `claude-` prefix.** In `events.jsonl`, an
+  `agent.hook.*` event's `payload.session_id` is `claude-<sessionId>`, where
+  `<sessionId>` is the key in `claude-hook-sessions.json`, and its
+  `payload._source` is `claude`. An event belongs to store session
+  `<sessionId>` when `payload.session_id` is `claude-<sessionId>` or the bare
+  `<sessionId>`. Any other prefix (for example `codex-<sessionId>`) does not
+  match.
+- **Not every `claude` process is an interactive session.** Terminal sessions
+  have a tty. The VS Code extension's session has no tty but runs the
+  extension's bundled binary,
+  `/Users/<user>/.vscode/extensions/anthropic.claude-code-<version>/resources/native-binary/claude --output-format stream-json …`,
+  and is a real session. Other `claude` processes with no tty are not sessions:
+  the browser extension's helper `/Users/<user>/.local/bin/claude --chrome-native-host`
+  (cwd `~/.claude/chrome`) and headless children another program starts, such as
+  `claude --output-format stream-json --verbose --system-prompt …`.
+  An untracked `claude` process is therefore reported only if it has a tty or
+  its first argv token's path contains `anthropic.claude-code`.
+
+## Later observations (2026-11-30, final review)
+
+Found by the whole-branch review. These supersede two exact argvs in the plan.
+
+- **The plan's `ps` argv is superseded.** `cmuxwork.sessions.run_ps` runs
+  `ps -Ao pid=,ppid=,pgid=,tpgid=,etime=,tty=,command=`, not
+  `ps -Ao pid=,ppid=,etime=,tty=,command=`: the stop guard needs each
+  process's group and its tty's foreground group. macOS prints a `tpgid` of
+  `0` (or `-1`) for a process with no controlling terminal.
+- **The plan's `git status` argv is superseded.** `cmuxwork.discovery.git_info`
+  runs `git --no-optional-locks -C <path> status --porcelain`. Without the
+  option, `git status` takes `.git/index.lock` and may rewrite the index, which
+  can collide with a `git commit` made in the project at the same moment.
+  `git -C <path> branch --show-current` is unchanged; it takes no lock.
+- **cmux's zsh hook keeps short-lived processes on a pane's tty in a git
+  repository.** In
+  `/Applications/cmux.app/Contents/Resources/shell-integration/cmux-zsh-integration.zsh`,
+  `_cmux_preexec` starts `_cmux_start_git_head_watch` whenever a command starts
+  in a git repository: a disowned loop, `{ while true; do sleep 1; … done } &!`,
+  that runs for the whole life of that command. `_cmux_precmd` stops it at the
+  next prompt and starts disowned (`&!`) git probes. All of these run on the
+  pane's tty in background process groups (their `pgid` is not the tty's
+  `tpgid`); `ps` shows exiting ones in parentheses, for example `(zsh)`,
+  `(git)`, `(nc)`. The prompt's synchronous `$(…)` subshells run in the shell's
+  own group, which is the foreground group while the shell is at its prompt.
+  A cmux pane's process chain is `login -flp <user> /bin/bash --noprofile --norc -c exec -l /bin/zsh`
+  → `-/bin/zsh`, each leading its own group.
+- **cmux's socket refuses a caller outside the cmux terminal's process tree.**
+  A process orphaned from it (started with `( … ) &` from a shell that then
+  exits, or run from another terminal application such as VS Code's) gets
+  `Failed to write to socket (Broken pipe)` from every `cmux` command, while
+  the same command run inside a cmux terminal works. So `cmux-work` must be
+  run in a cmux terminal (or by a process that stays a descendant of one).

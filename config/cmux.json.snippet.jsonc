@@ -1,0 +1,17 @@
+{
+  "terminal": { "autoResumeAgentSessions": true },
+  "commands": [
+    { "name": "New session", "keywords": ["project", "claude", "open"],
+      "workspace": { "name": "New session", "cwd": "~/Desktop/Code",
+        "layout": { "pane": { "surfaces": [ { "type": "terminal",
+          "command": "CMUX_WORK_EPHEMERAL=1 $HOME/.local/bin/cmux-work pick" } ] } } } },
+    { "name": "Stop project", "keywords": ["handoff", "park", "close"],
+      "workspace": { "name": "Stop project", "cwd": "~/Desktop/Code",
+        "layout": { "pane": { "surfaces": [ { "type": "terminal",
+          "command": "CMUX_WORK_EPHEMERAL=1 $HOME/.local/bin/cmux-work stop" } ] } } } },
+    { "name": "Home board", "keywords": ["status", "board"],
+      "workspace": { "name": "Home board", "cwd": "~/Desktop/Code",
+        "layout": { "pane": { "surfaces": [ { "type": "terminal",
+          "command": "CMUX_WORK_EPHEMERAL=1 $HOME/.local/bin/cmux-work home" } ] } } } }
+  ]
+}

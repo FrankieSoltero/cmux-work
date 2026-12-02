@@ -1,0 +1,14 @@
+tab=00000000-0000-0000-0000-000000000001
+color=none
+cwd=~/Desktop/Code
+focused_cwd=~/Desktop/Code
+focused_panel=00000000-0000-0000-0000-000000000002
+git_branch=none
+pr=none
+pr_label=none
+ports=none
+progress=none
+status_count=1
+  claude_code=Running icon=bolt.fill color=#4C8DFF
+meta_block_count=0
+log_count=0

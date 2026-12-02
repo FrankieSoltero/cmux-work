@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "sessions": {
+    "sess-idle": {"sessionId": "sess-idle", "cwd": "/synthetic/code/alpha", "pid": 1001, "surfaceId": "SURF-0001", "workspaceId": "WS-0001", "startedAt": 1796029000.0, "updatedAt": 1796030000.0},
+    "sess-running": {"sessionId": "sess-running", "cwd": "/synthetic/code/bravo", "pid": 1002, "surfaceId": "SURF-0002", "workspaceId": "WS-0002", "startedAt": 1796029000.0, "updatedAt": 1796030000.0},
+    "sess-perm": {"sessionId": "sess-perm", "cwd": "/synthetic/code/charlie", "pid": 1003, "surfaceId": "SURF-0003", "workspaceId": "WS-0003", "startedAt": 1796029000.0, "updatedAt": 1796030000.0},
+    "sess-notify-running": {"sessionId": "sess-notify-running", "cwd": "/synthetic/code/delta", "pid": 1004, "surfaceId": "SURF-0004", "workspaceId": "WS-0004", "startedAt": 1796029000.0, "updatedAt": 1796030000.0},
+    "sess-notify-idle": {"sessionId": "sess-notify-idle", "cwd": "/synthetic/code/echo", "pid": 1005, "surfaceId": "SURF-0005", "workspaceId": "WS-0005", "startedAt": 1796029000.0, "updatedAt": 1796030000.0},
+    "sess-resumed": {"sessionId": "sess-resumed", "cwd": "/synthetic/code/foxtrot", "pid": 1006, "surfaceId": "SURF-0006", "workspaceId": "WS-0006", "startedAt": 1796029000.0, "updatedAt": 1796030000.0},
+    "sess-unknown": {"sessionId": "sess-unknown", "cwd": "/synthetic/code/golf", "pid": 1007, "surfaceId": "SURF-0007", "workspaceId": "WS-0007", "startedAt": 1796029000.0, "updatedAt": 1796030000.0},
+    "sess-store-only": {"sessionId": "sess-store-only", "cwd": "/synthetic/code/hotel", "pid": 1008, "surfaceId": "SURF-0008", "workspaceId": "WS-0008", "startedAt": 1796029000.0, "updatedAt": 1796031234.5},
+    "sess-dead": {"sessionId": "sess-dead", "cwd": "/synthetic/code/india", "pid": 1009, "surfaceId": "SURF-0009", "workspaceId": "WS-0009", "startedAt": 1796029000.0, "updatedAt": 1796030000.0},
+    "sess-nopid": {"sessionId": "sess-nopid", "cwd": "/synthetic/code/juliet", "workspaceId": "WS-0010", "startedAt": 1796029000.0, "updatedAt": 1796030000.0}
+  }
+}

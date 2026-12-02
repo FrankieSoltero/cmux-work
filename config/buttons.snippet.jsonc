@@ -1,0 +1,9 @@
+{
+  "surfaceTabBarButtons": [
+    "cmux.newTerminal", "cmux.newBrowser", "cmux.splitRight", "cmux.splitDown",
+    { "type": "workspaceCommand", "commandName": "New session",
+      "title": "New session", "icon": { "type": "symbol", "name": "plus.circle" } },
+    { "type": "workspaceCommand", "commandName": "Stop project",
+      "title": "Stop project", "icon": { "type": "symbol", "name": "stop.circle" } }
+  ]
+}

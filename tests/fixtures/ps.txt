@@ -1,0 +1,13 @@
+    1     0     1     0 09-18:12:44 ??       /sbin/launchd
+  800     1   800  1002 02:00:40 ttys001  -zsh
+ 1002   800  1002  1002    01:29 ttys001  claude
+ 2001  1002  1002  1002    00:42 ttys001  /bin/zsh -c source /Users/synthetic/.claude/shell-snapshots/snapshot-zsh-1700000000000-abcd12.sh && eval 'npm test' < /dev/null
+ 2002  1002  1002  1002    01:20 ttys001  node /opt/synthetic/node_modules/.bin/mcp-server --stdio
+ 2003   800  2003  1002    00:10 ttys001  /bin/zsh -c source /Users/synthetic/.claude/shell-snapshots/snapshot-zsh-1700000000001-ef3456.sh && eval 'sleep 5'
+  801     1   801  3001 02:00:40 ttys004  -zsh
+ 3001   801  3001  3001 1-02:03:04 ttys004  /usr/local/bin/claude --resume sess-synthetic
+ 3003  3001  3001  3001    05:00 ttys004  claude -p hello
+ 3002   900   900     0    10:00 ??       /Users/synthetic/.vscode/extensions/anthropic.claude-code-2.0.0-darwin-arm64/resources/native-binary/claude --output-format stream-json
+  900     1   900     0    10:00 ??       /Applications/Synthetic Editor.app/Contents/MacOS/Electron
+ 3004   801  3004  3001    00:05 ttys004  vim claude
+ 3005   801  3005  3001    00:05 ttys004  /usr/local/bin/claude-helper --serve

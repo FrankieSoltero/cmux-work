@@ -1,0 +1,22 @@
+{"name": "agent.hook.UserPromptSubmit", "occurred_at": "2026-11-30T10:00:01Z", "workspace_id": "WS-0001", "payload": {"_source": "claude", "session_id": "claude-sess-idle"}}
+{"name": "agent.hook.Stop", "occurred_at": "2026-11-30T10:00:02Z", "workspace_id": "WS-0002", "payload": {"_source": "claude", "session_id": "claude-sess-running"}}
+{"name": "agent.hook.PreToolUse", "occurred_at": "2026-11-30T10:00:03Z", "workspace_id": "WS-0001", "payload": {"_source": "claude", "session_id": "claude-sess-idle"}}
+{"name": "agent.hook.PreToolUse", "occurred_at": "2026-11-30T10:00:04Z", "workspace_id": "WS-0003", "payload": {"_source": "claude", "session_id": "claude-sess-perm"}}
+{"name": "agent.hook.UserPromptSubmit", "occurred_at": "2026-11-30T10:00:05Z", "workspace_id": "WS-0002", "payload": {"_source": "claude", "session_id": "claude-sess-running"}}
+{"name": "agent.hook.PreToolUse", "occurred_at": "2026-11-30T10:00:06Z", "workspace_id": "WS-0004", "payload": {"_source": "claude", "session_id": "claude-sess-notify-running"}}
+{"name": "agent.hook.Stop", "occurred_at": "2026-11-30T10:00:07Z", "workspace_id": "WS-0005", "payload": {"_source": "claude", "session_id": "claude-sess-notify-idle"}}
+{"name": "agent.hook.PermissionRequest", "occurred_at": "2026-11-30T10:00:08Z", "workspace_id": "WS-0006", "payload": {"_source": "claude", "session_id": "claude-sess-resumed"}}
+{"name": "agent.hook.Stop", "occurred_at": "2026-11-30T10:00:09Z", "workspace_id": "WS-0007", "payload": {"_source": "claude", "session_id": "claude-sess-unknown"}}
+{"name": "agent.hook.PreToolUse", "occurred_at": "2026-11-30T10:00:10Z", "workspace_id": "WS-0099", "payload": {"_source": "claude", "session_id": "claude-sess-ghost"}}
+{"name": "agent.hook.Stop", "occurred_at": "2026-11-30T10:00:11Z", "workspace_id": "WS-0001", "payload": {"_source": "claude", "session_id": "claude-sess-idle"}}
+{"name": "agent.hook.PreToolUse", "occurred_at": "2026-11-30T10:00:12Z", "workspace_id": "WS-0002", "payload": {"_source": "claude", "session_id": "claude-sess-running"}}
+{"name": "agent.hook.PermissionRequest", "occurred_at": "2026-11-30T10:00:13Z", "workspace_id": "WS-0003", "payload": {"_source": "claude", "session_id": "claude-sess-perm"}}
+{"name": "agent.hook.Notification", "occurred_at": "2026-11-30T10:00:14Z", "workspace_id": "WS-0004", "payload": {"_source": "claude", "session_id": "claude-sess-notify-running"}}
+{"name": "agent.hook.Notification", "occurred_at": "2026-11-30T10:00:15Z", "workspace_id": "WS-0005", "payload": {"_source": "claude", "session_id": "claude-sess-notify-idle"}}
+{"name": "agent.hook.PreToolUse", "occurred_at": "2026-11-30T10:00:16Z", "workspace_id": "WS-0006", "payload": {"_source": "claude", "session_id": "claude-sess-resumed"}}
+{"name": "agent.hook.Other", "occurred_at": "2026-11-30T10:00:17Z", "workspace_id": "WS-0007", "payload": {"_source": "claude", "session_id": "claude-sess-unknown"}}
+{"name": "agent.hook.Stop", "occurred_at": "2026-11-30T10:00:18Z", "workspace_id": "WS-0010", "payload": {"_source": "claude", "session_id": "sess-nopid"}}
+{"name": "agent.hook.PreToolUse", "occurred_at": "2026-11-30T10:00:19Z", "workspace_id": "WS-0009", "payload": {"_source": "claude", "session_id": "claude-sess-dead"}}
+{"name": "agent.hook.PreToolUse", "occurred_at": "2026-11-30T10:00:19Z", "workspace_id": "WS-0008", "payload": {"_source": "codex", "session_id": "codex-sess-store-only"}}
+{"name": "agent.hook.Stop", "occurred_at": "2026-11-30T10:00:20Z", "workspace_id": "WS-0002", "payload": {"_source": "claude", "session_id": "claude-sess-running"
+{"name": "agent.hook.Stop", "occurred_at": "2026-11-30T10:00:21Z", "workspace_id": "WS-0002"}

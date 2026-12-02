@@ -1,0 +1,241 @@
+{
+  "active": {
+    "is_browser_surface": false,
+    "pane_id": "00000000-0000-0000-0000-000000000001",
+    "pane_ref": "pane:2",
+    "surface_id": "00000000-0000-0000-0000-000000000002",
+    "surface_ref": "surface:4",
+    "surface_type": "terminal",
+    "tab_id": "00000000-0000-0000-0000-000000000002",
+    "tab_ref": "tab:4",
+    "window_id": "00000000-0000-0000-0000-000000000003",
+    "window_ref": "window:1",
+    "workspace_id": "00000000-0000-0000-0000-000000000004",
+    "workspace_ref": "workspace:1"
+  },
+  "caller": {
+    "is_browser_surface": false,
+    "pane_id": "00000000-0000-0000-0000-000000000001",
+    "pane_ref": "pane:2",
+    "surface_id": "00000000-0000-0000-0000-000000000002",
+    "surface_ref": "surface:4",
+    "surface_type": "terminal",
+    "tab_id": "00000000-0000-0000-0000-000000000002",
+    "tab_ref": "tab:4",
+    "window_id": "00000000-0000-0000-0000-000000000003",
+    "window_ref": "window:1",
+    "workspace_id": "00000000-0000-0000-0000-000000000004",
+    "workspace_ref": "workspace:1"
+  },
+  "windows": [
+    {
+      "active": true,
+      "current": true,
+      "id": "00000000-0000-0000-0000-000000000003",
+      "index": 0,
+      "key": true,
+      "ref": "window:1",
+      "selected_workspace_id": "00000000-0000-0000-0000-000000000004",
+      "selected_workspace_ref": "workspace:1",
+      "visible": true,
+      "workspace_count": 3,
+      "workspaces": [
+        {
+          "active": false,
+          "description": "probe",
+          "id": "00000000-0000-0000-0000-000000000005",
+          "index": 0,
+          "panes": [
+            {
+              "active": false,
+              "focused": true,
+              "id": "00000000-0000-0000-0000-000000000006",
+              "index": 0,
+              "ref": "pane:5",
+              "selected_surface_id": "00000000-0000-0000-0000-000000000007",
+              "selected_surface_ref": "surface:9",
+              "surface_count": 1,
+              "surface_ids": [
+                "00000000-0000-0000-0000-000000000007"
+              ],
+              "surface_refs": [
+                "surface:9"
+              ],
+              "surfaces": [
+                {
+                  "active": false,
+                  "focused": true,
+                  "here": false,
+                  "id": "00000000-0000-0000-0000-000000000007",
+                  "index": 0,
+                  "index_in_pane": 0,
+                  "pane_id": "00000000-0000-0000-0000-000000000006",
+                  "pane_ref": "pane:5",
+                  "ref": "surface:9",
+                  "selected": true,
+                  "selected_in_pane": true,
+                  "title": "Terminal",
+                  "tty": "ttys011",
+                  "type": "terminal",
+                  "url": null
+                }
+              ]
+            },
+            {
+              "active": false,
+              "focused": false,
+              "id": "00000000-0000-0000-0000-000000000008",
+              "index": 1,
+              "ref": "pane:6",
+              "selected_surface_id": "00000000-0000-0000-0000-000000000009",
+              "selected_surface_ref": "surface:10",
+              "surface_count": 2,
+              "surface_ids": [
+                "00000000-0000-0000-0000-000000000009",
+                "00000000-0000-0000-0000-000000000013"
+              ],
+              "surface_refs": [
+                "surface:10",
+                "surface:15"
+              ],
+              "surfaces": [
+                {
+                  "active": false,
+                  "focused": false,
+                  "here": false,
+                  "id": "00000000-0000-0000-0000-000000000009",
+                  "index": 1,
+                  "index_in_pane": 0,
+                  "pane_id": "00000000-0000-0000-0000-000000000008",
+                  "pane_ref": "pane:6",
+                  "ref": "surface:10",
+                  "selected": true,
+                  "selected_in_pane": true,
+                  "title": "Terminal",
+                  "tty": "ttys012",
+                  "type": "terminal",
+                  "url": null
+                },
+                {
+                  "active": false,
+                  "focused": false,
+                  "here": false,
+                  "id": "00000000-0000-0000-0000-000000000013",
+                  "index": 2,
+                  "index_in_pane": 1,
+                  "pane_id": "00000000-0000-0000-0000-000000000008",
+                  "pane_ref": "pane:6",
+                  "ref": "surface:15",
+                  "selected": false,
+                  "selected_in_pane": false,
+                  "title": "Terminal",
+                  "tty": "ttys099",
+                  "type": "terminal",
+                  "url": null
+                }
+              ]
+            }
+          ],
+          "pinned": true,
+          "ref": "workspace:2",
+          "selected": false,
+          "title": "Workspace B"
+        },
+        {
+          "active": true,
+          "description": null,
+          "id": "00000000-0000-0000-0000-000000000004",
+          "index": 1,
+          "panes": [
+            {
+              "active": true,
+              "focused": true,
+              "id": "00000000-0000-0000-0000-000000000001",
+              "index": 0,
+              "ref": "pane:2",
+              "selected_surface_id": "00000000-0000-0000-0000-000000000002",
+              "selected_surface_ref": "surface:4",
+              "surface_count": 1,
+              "surface_ids": [
+                "00000000-0000-0000-0000-000000000002"
+              ],
+              "surface_refs": [
+                "surface:4"
+              ],
+              "surfaces": [
+                {
+                  "active": true,
+                  "focused": true,
+                  "here": true,
+                  "id": "00000000-0000-0000-0000-000000000002",
+                  "index": 0,
+                  "index_in_pane": 0,
+                  "pane_id": "00000000-0000-0000-0000-000000000001",
+                  "pane_ref": "pane:2",
+                  "ref": "surface:4",
+                  "selected": true,
+                  "selected_in_pane": true,
+                  "title": "Terminal",
+                  "tty": "ttys013",
+                  "type": "terminal",
+                  "url": null
+                }
+              ]
+            }
+          ],
+          "pinned": false,
+          "ref": "workspace:1",
+          "selected": true,
+          "title": "Workspace A"
+        },
+        {
+          "active": false,
+          "description": null,
+          "id": "00000000-0000-0000-0000-000000000010",
+          "index": 2,
+          "panes": [
+            {
+              "active": false,
+              "focused": true,
+              "id": "00000000-0000-0000-0000-000000000011",
+              "index": 0,
+              "ref": "pane:10",
+              "selected_surface_id": "00000000-0000-0000-0000-000000000012",
+              "selected_surface_ref": "surface:14",
+              "surface_count": 1,
+              "surface_ids": [
+                "00000000-0000-0000-0000-000000000012"
+              ],
+              "surface_refs": [
+                "surface:14"
+              ],
+              "surfaces": [
+                {
+                  "active": false,
+                  "focused": true,
+                  "here": false,
+                  "id": "00000000-0000-0000-0000-000000000012",
+                  "index": 0,
+                  "index_in_pane": 0,
+                  "pane_id": "00000000-0000-0000-0000-000000000011",
+                  "pane_ref": "pane:10",
+                  "ref": "surface:14",
+                  "selected": true,
+                  "selected_in_pane": true,
+                  "title": "Terminal",
+                  "tty": "ttys014",
+                  "type": "terminal",
+                  "url": null
+                }
+              ]
+            }
+          ],
+          "pinned": false,
+          "ref": "workspace:6",
+          "selected": false,
+          "title": "Workspace C"
+        }
+      ]
+    }
+  ]
+}

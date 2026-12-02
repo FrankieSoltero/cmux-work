@@ -1,0 +1,49 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(work-status:*)",
+      "Bash(cmux-work watch:*)",
+      "Bash(env -u CMUX_WORK_EPHEMERAL cmux-work:*)",
+      "Bash(cmux notify:*)",
+      "Bash(cmux tree:*)",
+      "ListAgents",
+      "SendMessage"
+    ],
+    "ask": [
+      "Bash(env -u CMUX_WORK_EPHEMERAL cmux-work forget:*)",
+      "Bash(env -u CMUX_WORK_EPHEMERAL cmux-work stop --force*)",
+      "Bash(env -u CMUX_WORK_EPHEMERAL cmux-work stop * --force*)",
+      "Bash(cmux-work forget:*)",
+      "Bash(cmux-work stop --force*)",
+      "Bash(cmux-work stop * --force*)"
+    ],
+    "deny": [
+      "Bash(cmux send:*)",
+      "Bash(cmux send-key:*)",
+      "Bash(cmux close-workspace:*)",
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(git reset:*)",
+      "Bash(git checkout:*)",
+      "Bash(git merge:*)",
+      "Bash(git rebase:*)",
+      "Bash(git stash:*)",
+      "Bash(git add:*)",
+      "Bash(git rm:*)",
+      "Bash(git clean:*)",
+      "Bash(git restore:*)",
+      "Bash(git -C:*)",
+      "Bash(git worktree:*)",
+      "Bash(git branch:*)",
+      "Bash(git switch:*)",
+      "Bash(git cherry-pick:*)",
+      "Bash(git revert:*)",
+      "Bash(git pull:*)",
+      "Bash(git update-ref:*)",
+      "Bash(cmux close-surface:*)",
+      "Write",
+      "Edit",
+      "NotebookEdit"
+    ]
+  }
+}

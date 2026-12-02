@@ -1,0 +1,18 @@
+{
+  "controls": [
+    {
+      "id": "new-session",
+      "title": "New session",
+      "command": "$HOME/.local/bin/cmux-work pick",
+      "cwd": "Desktop/Code",
+      "height": 320
+    },
+    {
+      "id": "stop-project",
+      "title": "Stop project",
+      "command": "$HOME/.local/bin/cmux-work stop",
+      "cwd": "Desktop/Code",
+      "height": 240
+    }
+  ]
+}
