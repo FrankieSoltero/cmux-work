@@ -830,7 +830,13 @@ def test_activity_unavailable():
         at = lines.index(UNAVAILABLE)
         assert lines[at - 1:] == ["", UNAVAILABLE, "", *repos]
         assert not any(line.startswith((" ACTIVITY", " TODAY", " SINCE")) for line in lines)
-    assert f" {DIM}{UNAVAILABLE[1:]}{_RESET}" in lines_of(draw(color=True))
+    # With colour on, the dim unavailable line sits directly before the blank line and Repos.
+    lines = lines_of(draw(color=True))
+    at = -(len(REPOS_BLOCK) + 2)
+    assert lines[at] == f" {DIM}{UNAVAILABLE[1:]}{_RESET}"
+    assert lines[at + 1] == ""
+    assert lines[at + 2].startswith(f" {BOLD}REPOS{_RESET}")
+    assert [strip(line) for line in lines[at:]] == [UNAVAILABLE, "", *REPOS_BLOCK]
 
 
 def test_empty_board_ignores_activity():
