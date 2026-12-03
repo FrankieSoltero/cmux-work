@@ -15,12 +15,32 @@ License: MIT
 Clone the repository, then run this from its root:
 
 ```sh
+./setup
+```
+
+`./setup` checks for macOS, Python 3.14, git, cmux and Claude Code, installs the two commands into `~/.local/bin`, and asks where your projects live.
+
+Each optional step (installing a missing Python 3.14 or git with Homebrew, adding `~/.local/bin` to your `PATH`, adding the cmux Command Palette entries, opening `Home`) happens only after you answer yes or pass its flag.
+
+`./setup --dry-run` prints what it would do and changes nothing.
+
+```sh
+./setup --yes --code-root ~/Projects --palette --fix-path
+```
+
+With `--yes` alone, setup asks nothing and says no to every optional step.
+
+When the `python3` on your `PATH` is older than 3.14, setup installs the two commands as small wrapper scripts that name the Python 3.14 it found.
+
+To install by hand with no questions, run `./install.sh` instead; it only makes the two symlinks:
+
+```sh
 ./install.sh
 ```
 
 This symlinks `cmux-work` and `work-status` into `~/.local/bin`. Make sure that folder is on your `PATH`. Keep the clone where it is: the two commands are symlinks into it, so moving or deleting it breaks them. It refuses to replace a file there that is not a symlink. Run it again at any time; it is safe to repeat. The two commands run with the `python3` found on your `PATH`, which must be Python 3.14 (macOS's own `/usr/bin/python3` is older). With an older Python they print `cmux-work needs Python 3.14 or newer; <python> is <version>` (or the same for `work-status`) and exit with code 2.
 
-Optional: a cmux configuration change (three command palette entries and one terminal setting) is described in `config/README.md`. The commands work without it. If you make it, back up `~/.config/cmux/cmux.json` first, as that file describes.
+Optional: a cmux configuration change (three command palette entries and one terminal setting) is described in `config/README.md`. The commands work without it. If you make it, back up `~/.config/cmux/cmux.json` first, as that file describes. `./setup --palette` can make this change for you, after a backup.
 
 ## Usage
 
@@ -88,6 +108,8 @@ Exit codes:
 Errors are one line on stderr.
 
 ## Configuration
+
+`./setup` asks for your code folder and writes `code_root` for you.
 
 Everything works without a config file. To change the defaults, create `~/.config/cmux-work/config.json` (or set `CMUX_WORK_CONFIG_FILE` to another path). It is a JSON object with up to two keys; any other key is ignored. It is read again by every command, so a change applies to the next command you run.
 
@@ -278,7 +300,9 @@ Labels such as `C17`, `K20` or "Spec Revision 4" in code comments and tests refe
 
 ## Uninstall
 
-1. `./install.sh --uninstall` from the repo root. It removes only the two symlinks it made.
+`./setup --uninstall` removes the two commands and the `PATH` line setup added, and lists the `cmux.json` backups setup made with the command that restores one. It does not restore `cmux.json`, does not delete `~/.config/cmux-work` and does not remove anything Homebrew installed.
+
+1. `./install.sh --uninstall` from the repo root. It removes only the two symlinks it made, or the two wrapper scripts setup made.
 2. If you made the optional cmux configuration change, restore `~/.config/cmux/cmux.json` from the backup you made before editing `cmux.json` (see `config/README.md`), then run `cmux reload-config`.
 3. Delete the state: `rm -rf ~/.config/cmux-work`.
 

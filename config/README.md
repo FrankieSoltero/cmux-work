@@ -2,8 +2,9 @@
 
 This file describes an optional change to your global cmux configuration,
 `~/.config/cmux/cmux.json`, how it was made and checked on the author's
-machine on 2026-11-30 (cmux 0.64.4), and how to undo it. Nothing in
-cmux-work or `install.sh` edits `cmux.json`.
+machine on 2026-11-30 (cmux 0.64.4), and how to undo it. Only `./setup`,
+after you answer yes or pass `--palette`, edits `cmux.json`; `install.sh`
+and the two commands never do.
 
 Task numbers, decision labels (C…, K…) and "the plan" or "the brief" refer to
 the private development plans, which are not part of this repository.
@@ -16,6 +17,11 @@ make it yourself, back up `~/.config/cmux/cmux.json` first (see "Backup and
 restore" below), add the keys from `cmux.json.snippet.jsonc` to it (if your
 file already has a `commands` or `terminal` key, merge the entries into it),
 then run `cmux config validate` and `cmux reload-config`.
+
+`./setup --palette` makes this change when your file has no `commands` or
+`terminal` key of its own. It first copies the file to
+`cmux.json.bak-cmux-work-<date>-<time>` beside it. In any other case it
+changes nothing and prints the manual steps below.
 
 ## What was added
 
