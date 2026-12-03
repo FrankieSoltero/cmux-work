@@ -202,8 +202,10 @@ def _clipped(begin: float, end: float, since: float, now: float) -> float:
 def _majority(seconds: list[float], fallback: str) -> str:
     """The state with the most seconds, ties to the earlier in `_STATE_PRIORITY`.
 
-    `fallback` is used when no state has any time in the cell, which happens
-    only to the last cell when `now` is exactly its start.
+    `fallback` is used when no state has any time in the cell: when none of
+    the cell lies between the session's start and now. That happens to the
+    last cell when `now` is exactly its start, or when the session starts
+    inside it at or after `now`.
     """
     best, best_seconds = fallback, 0.0
     for state, amount in zip(_STATE_PRIORITY, seconds):

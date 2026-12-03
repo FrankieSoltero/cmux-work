@@ -484,8 +484,13 @@ def _wait(seconds: int) -> str:
     return f"{seconds // 3600} h {seconds % 3600 // 60} min"
 
 
-def _today(totals: history.Totals, color: bool) -> list[str]:
-    """The day's tool calls, prompts and waits, titled `SINCE HH:MM` when the logs start later."""
+def _today(totals: history.Totals, color: bool, width: int) -> list[str]:
+    """The day's tool calls, prompts and waits, titled `SINCE HH:MM` when the logs start later.
+
+    The `(longest …)` clause is left out when the whole line would be wider
+    than `width`, so a narrow pane loses that detail rather than the line's
+    end. The choice is made on the visible text, so colour on and off agree.
+    """
     if totals.partial:
         moment = _local(totals.since)
         clock = _UNKNOWN_CLOCK if moment is None else time.strftime("%H:%M", moment)
@@ -497,7 +502,9 @@ def _today(totals: history.Totals, color: bool) -> list[str]:
             f"{_counted(_whole(totals.prompts), 'prompt')} · "
             f"waited on you {_wait(_whole(totals.waited_seconds))}")
     if longest >= 60:
-        text += f" (longest {_wait(longest)})"
+        clause = f" (longest {_wait(longest)})"
+        if len(_INDENT + title + "  " + text + clause) <= width:
+            text += clause
     return [_INDENT + _paint(title, _BOLD, color) + "  " + text]
 
 
@@ -629,19 +636,24 @@ def _line_count(panels: list[tuple[str | None, list[str]]]) -> int:
 
 
 def _fit(panels: list[tuple[str | None, list[str]]], height: int | None) -> list[list[str]]:
-    """The panels' lines, with whole panels left out until they fit `height` rows.
+    """The panels' lines, with whole panels left out until they fit `height - 1` rows.
 
-    `panels` are (name, lines), the name None for a panel that always stays.
-    When they do not fit, panels go in `_DROP_ORDER` (one not present is
-    passed over) until the rest and the closing note (a blank line and one
-    line naming what went) fit, or all of them are gone. `height` None, 0 or
-    below means the pane's size is unknown: nothing is left out.
+    The pane's last row stays free: the screen is printed after a clear and
+    ends in a line feed, and a line feed on the bottom row would scroll the
+    header off. `panels` are (name, lines), the name None for a panel that
+    always stays. When they do not fit, panels go in `_DROP_ORDER` (one not
+    present is passed over) until the rest and the closing note (a blank line
+    and one line naming what went) fit, or all of them are gone. `height`
+    None, 0 or below means the pane's size is unknown: nothing is left out.
     """
-    if height is None or height <= 0 or _line_count(panels) <= height:
+    if height is None or height <= 0:
+        return [lines for _, lines in panels]
+    rows = height - 1
+    if _line_count(panels) <= rows:
         return [lines for _, lines in panels]
     removed = []
     for name in _DROP_ORDER:
-        if _line_count(panels) + 2 <= height:
+        if _line_count(panels) + 2 <= rows:
             break
         if any(found == name for found, _ in panels):
             panels = [(found, lines) for found, lines in panels if found != name]
@@ -685,7 +697,7 @@ def render(rows: list[board.Row], parked: list[board.ParkedRow],
         if repos:
             panels.append((_REPOS_PANEL, repos))
         if activity is not None:
-            panels.append((_TODAY_PANEL, _today(activity.totals, color)))
+            panels.append((_TODAY_PANEL, _today(activity.totals, color, w)))
     lines = []
     for panel in _fit(panels, height):
         if lines:

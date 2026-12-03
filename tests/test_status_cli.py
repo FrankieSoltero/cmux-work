@@ -1571,6 +1571,9 @@ def test_dash_unknown_flag(driver, capsys, argv):
 
 def test_dash_lazy_import(tmp_path):
     # A fresh interpreter: the test process has already imported both modules.
+    # The cmux guard in conftest does not reach this subprocess. It is safe
+    # because `build_board` and `sync_descriptions` are replaced below; if
+    # `_dash` ever gains another cmux call, this test would reach the real cmux.
     code = (
         "import sys\n"
         "from cmuxwork import board, status_cli\n"

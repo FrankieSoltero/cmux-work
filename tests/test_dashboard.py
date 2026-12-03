@@ -786,10 +786,17 @@ def test_no_matching_lane_draws_no_activity_but_today():
 # --- Today ----------------------------------------------------------------------
 
 
-def today_line(**overrides) -> str:
+def today_line(*, width: int = 200, color: bool = False, **overrides) -> str:
     text = draw([row("a", sessions=(info(session_id="s"),))], [],
-                activity=activity_of({}, **overrides), width=200)
+                activity=activity_of({}, **overrides), width=width, color=color)
     return lines_of(text)[-1]
+
+
+# An ordinary day whose Today line, longest wait included, is 82 columns wide.
+BUSY_DAY = dict(tool_calls=1284, prompts=213, waited_seconds=2 * 3600 + 13 * 60,
+                longest_wait_seconds=45 * 60)
+BUSY_TEXT = "1,284 tool calls · 213 prompts · waited on you 2 h 13 min"
+BUSY_LONGEST = " (longest 45 min)"
 
 
 def test_today_counts_and_waits():
@@ -819,6 +826,36 @@ def test_today_partial_is_titled_since():
     assert today_line(since=since, partial=True, prompts=3) == \
         f" SINCE {clock}  0 tool calls · 3 prompts · waited on you 0 min"
     assert today_line(since=since, partial=False).startswith(" TODAY  ")
+
+
+def test_today_leaves_out_the_longest_wait_when_too_narrow():
+    full = " TODAY  " + BUSY_TEXT + BUSY_LONGEST
+    assert len(full) == 82
+    for color in (False, True):
+        # The default Home pane: the longest wait goes rather than the line being cut.
+        assert strip(today_line(width=81, color=color, **BUSY_DAY)) == " TODAY  " + BUSY_TEXT
+        assert strip(today_line(width=120, color=color, **BUSY_DAY)) == full
+        # The clause stays while the whole line fits, and goes one column below that.
+        assert strip(today_line(width=82, color=color, **BUSY_DAY)) == full
+        assert strip(today_line(width=81, color=color, **BUSY_DAY)) == " TODAY  " + BUSY_TEXT
+
+
+def test_today_partial_leaves_out_the_longest_wait_when_too_narrow():
+    since = NOW - 5 * 3600 - 17 * 60
+    clock = time.strftime("%H:%M", time.localtime(since))
+    for color in (False, True):
+        line = strip(today_line(width=81, color=color, since=since, partial=True, **BUSY_DAY))
+        assert line == f" SINCE {clock}  " + BUSY_TEXT
+        assert "(longest" not in line and status_cli.ELLIPSIS not in line
+        line = strip(today_line(width=120, color=color, since=since, partial=True, **BUSY_DAY))
+        assert line == f" SINCE {clock}  " + BUSY_TEXT + BUSY_LONGEST
+
+
+def test_today_still_too_wide_without_the_longest_wait_is_cut():
+    for color in (False, True):
+        line = today_line(width=40, color=color, **BUSY_DAY)
+        assert status_cli._visible_len(line) == 40
+        assert strip(line) == status_cli._cut(" TODAY  " + BUSY_TEXT, 40)
 
 
 def test_activity_unavailable():
@@ -1150,21 +1187,46 @@ NOTE = " not shown, pane too short: "
 def test_height_that_fits_removes_nothing():
     text = draw(activity=fixture_activity())
     assert len(lines_of(text)) == 30
-    # 0 or a negative height means the size is unknown, not that nothing fits.
-    for height in (None, 30, 31, 500, 0, -3):
+    # The pane's last row stays free: 30 lines fit 31 rows. 0 or a negative
+    # height means the size is unknown, not that nothing fits.
+    for height in (None, 31, 32, 500, 0, -3):
         assert draw(activity=fixture_activity(), height=height) == text
+
+
+def test_board_exactly_as_tall_as_the_pane_loses_panels():
+    # A line feed on the bottom row would scroll the header off the screen.
+    for activity in (fixture_activity(), None, activity_of({})):
+        text = draw(activity=activity)
+        n = len(lines_of(text))
+        assert draw(activity=activity, height=n + 1) == text
+        fitted = lines_of(draw(activity=activity, height=n))
+        assert fitted[-1].startswith(NOTE) and len(fitted) <= n - 1
+
+
+def test_fitted_board_leaves_the_last_row_free():
+    boards = [dict(activity=fixture_activity()), dict(), dict(activity=activity_of({})),
+              dict(rows=[], parked=[parked_row("x")])]
+    for board_args in boards:
+        # The fewest lines it can print: every panel that may go, gone.
+        least = len(lines_of(draw(**board_args, height=1)))
+        for height in range(1, 40):
+            lines = lines_of(draw(**board_args, height=height))
+            if least <= height - 1:
+                assert len(lines) <= height - 1
+            else:
+                assert len(lines) == least
 
 
 def test_short_height_removes_whole_panels_in_order():
     full = lines_of(draw(activity=fixture_activity()))
     # full: Sessions ends at 14, Activity is 16 to 21, Repos 23 to 27, Today 29.
     assert full[16].startswith(" ACTIVITY") and full[23] == REPOS_BLOCK[0]
-    for height in range(24, 30):
+    for height in range(25, 31):
         # Without Today alone, 28 lines and the note's 2 do not fit: Repos goes too.
         assert lines_of(draw(activity=fixture_activity(), height=height)) == \
             full[:22] + ["", NOTE + "Today, Repos"]
-    for height in (23, 17, 16, 5, 1):
-        # Below 17 nothing more can go: header, state bar, Needs you and Sessions stay.
+    for height in (24, 18, 17, 5, 1):
+        # Below 18 nothing more can go: header, state bar, Needs you and Sessions stay.
         assert lines_of(draw(activity=fixture_activity(), height=height)) == \
             full[:15] + ["", NOTE + "Today, Repos, Activity"]
     # Colour on removes the same panels (the state bar's glyphs differ by design).
