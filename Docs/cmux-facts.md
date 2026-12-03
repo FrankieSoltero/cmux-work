@@ -419,8 +419,10 @@ shown as placeholders.
   `needs_input` with `needsInput`, `idle` with `idle` or
   `backgroundWorkPending`). Not observed: what `agentLifecycle` shows in the
   seconds after a permission prompt is answered. That it changes back to
-  `running` at once is inferred, not seen; `sessions.load_sessions` trusts
-  `running` and `needsInput` and leaves every other value to the events.
+  `running` at once is inferred, not seen. `sessions.load_sessions` trusted
+  `running` and `needsInput` and left every other value to the events; since
+  the observation below it also trusts `idle`, and still leaves
+  `backgroundWorkPending` and any other value to the events.
 - **The sidebar's `Running` label does not mean the session is running**
   (observed 2026-12-03, cmux 0.65.2). A workspace whose only session had
   waited on a permission prompt for 30 minutes (store entry: `agentLifecycle`
@@ -483,3 +485,25 @@ shown as placeholders.
   had waited 30 minutes, inside it). That its `agentLifecycle` still says
   `needsInput` then is inferred from the entry of that one session; the
   board's use of `agentLifecycle` relies on it.
+- **Going back to a blocked session logs a `SessionStart`** (observed
+  2026-12-03, cmux 0.65.2). One project session had been blocked on a
+  permission prompt: its last hook events were `agent.hook.PreToolUse` then
+  `agent.hook.Notification`, each logged twice (`phase` `received`, then
+  `completed`). 54 minutes later the user went to its pane, and the log got,
+  for the same session, `agent.hook.SubagentStop` and one second later
+  `agent.hook.SessionStart` (again `received`, then `completed`). The
+  `SessionStart` payload has no field that says why the session started
+  (`extra_fields` is null). After that the session's store entry read
+  `hookEventName: "SessionStart"` and `agentLifecycle: "idle"` and had no
+  `lastBody` any more; `cmux sidebar-state` printed `claude_code=Idle` and no
+  `program_status` line. Not observed: what the user did in that pane (a
+  clear, a resume or something else); only the events and the store entry
+  that followed were seen. The board now reads a `SessionStart` as `idle`
+  (`sessions.EVENT_STATES`) and trusts `agentLifecycle` `idle`.
+- **An entry with `backgroundWorkPending` can have later tool-call events**
+  (observed 2026-12-03, cmux 0.65.2). At the same moment another session's
+  entry said `agentLifecycle: "backgroundWorkPending"` while its events gave
+  `running`: its turn had ended, and background agents were still making
+  tool calls, which are logged under the session's own id. So
+  `backgroundWorkPending` does not say whether the session is running or
+  idle, and `sessions.load_sessions` leaves that value to the events.

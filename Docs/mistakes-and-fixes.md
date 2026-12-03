@@ -1033,3 +1033,56 @@ and `test_sidebar_read_once_per_workspace_and_only_where_needed`.
 **What to do instead.** Check a display column against sessions started the
 way they are really started (here, by another session's messages), not only
 against panes a person has typed in.
+
+## 2026-12-03 — a session that started again stayed `needs_input`
+
+### Defect: the board kept `needs_input` after the session had started again
+
+**What happened.** One project session had been blocked on a permission
+prompt. 54 minutes later the user went to its pane, and cmux's own record of
+the session changed to `idle` (store entry `agentLifecycle: "idle"`, sidebar
+`claude_code=Idle`). The board still showed the session as `needs_input`, and
+`cmux-work watch` still counted the project as needing input, so it would not
+print `resolved` for it and the Home master kept a wait that was over. What
+the user did in
+the pane (a clear, a resume or something else) was not observed; the log
+showed `SubagentStop` and then `SessionStart` for the session. The facts are
+in `Docs/cmux-facts.md`, "Later observations (2026-12-03, status dashboard
+check)".
+
+**Cause.** Two rules together. `sessions._next_state` had no rule for
+`agent.hook.SessionStart`, so the session's state stayed where the
+`Notification` had left it. And `load_sessions` let `agentLifecycle` decide
+only for `needsInput` and `running`; `idle` kept the state from the events.
+The earlier fix for the blocked session that read `running` (above) had
+been checked against the live data at one moment, when every session's
+event-derived state agreed with `agentLifecycle`; the gap only showed when a
+blocked session's situation changed afterwards.
+
+**Fix.** `sessions.EVENT_STATES` maps `agent.hook.SessionStart` to `idle`: a
+session that has just started, or started again, has nothing pending. As for
+every hook, only the `received` record counts. `sessions.LIFECYCLE_STATES`
+gains `idle` (`LIFECYCLE_IDLE`), so cmux's record decides for `idle` as it
+does for `running` and `needsInput`. `backgroundWorkPending` still leaves the
+state to the events: an entry with that value was seen at the same moment
+whose session's background agents were still making tool calls. The work
+history reads the same rule through `sessions.next_state`, so a wait now ends
+at the `SessionStart`; `history.py` did not change. Checked in memory on the
+live data before the change (no file written): with `SessionStart` read as
+`idle`, that session read `idle` and the other seven were unchanged. Pinned by
+`test_session_start_after_a_notification_is_idle`,
+`test_completed_session_start_alone_has_no_effect`,
+`test_lifecycle_idle_wins_over_the_events`,
+`test_lifecycle_background_work_pending_leaves_the_event_state`,
+`test_a_wait_ends_at_a_session_start`,
+`test_lane_shows_no_wait_after_a_session_start` and, end to end through the
+real board, `test_blocked_session_that_has_started_again_is_idle` in
+`tests/test_watch.py`.
+
+**What to do instead.** A check of live data at one moment shows that the
+rules agree with that moment, not that they follow a session through its
+changes. When a fix is about a state that ends (a wait, a block), check it
+again after the state has ended: answer the prompt, go back to the pane,
+start the session again, and see that the board follows. And when cmux keeps
+its own record of a state, trust each of its values that has a clear
+meaning, not only the ones the fault at hand needed.
