@@ -10,6 +10,11 @@ takes the file's place with `os.replace`, and an edit cmux rejects is put
 back at once. An edit cmux could not check (it was not reachable) is kept,
 because it has already passed `plan_edit`'s own parse, the backup exists and
 the printed manual checks ask for a look in cmux.
+
+Dotfile managers often make cmux.json a symlink to a file elsewhere. Every
+write goes to the file the link points at (in that file's folder), so the
+link stays a link and the user's dotfile gets the edit. What is printed, and
+where the backup goes, stay the path as the user knows it.
 """
 import os
 import stat
@@ -97,8 +102,16 @@ def apply(path: Path, home: Path, cwd: str, run, *, cmux: Path, in_cmux: bool,
     when `in_cmux` (this is a cmux terminal), to reload cmux's configuration.
     `now` names the backup. With `dry_run` the file is read and nothing is
     written or run.
+
+    When `path` is a symlink the edit is written to the file it points at,
+    and a link to a file that does not exist is left alone: creating its
+    target could put the file somewhere the user no longer keeps dotfiles.
     """
     where = clean(shown(path, home))
+    target = Path(os.path.realpath(path))
+    if path.is_symlink() and not path.exists():
+        missing = clean(shown(target, home))
+        return _manual(where, f"it is a link to {missing}, which does not exist", cwd)
     original, unreadable = _read(path)
     if unreadable:
         return _manual(where, _UNREADABLE, cwd)
@@ -115,7 +128,7 @@ def apply(path: Path, home: Path, cwd: str, run, *, cmux: Path, in_cmux: bool,
             return [Line("would", f"would create {where} with the palette entries")]
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            _create(path, new_bytes)
+            _create(target, new_bytes)
         except OSError as exc:
             return [Line("failed", f"cannot create {where}: {_reason(exc)}")]
         first = Line("done", f"created {where} with the palette entries")
@@ -124,7 +137,7 @@ def apply(path: Path, home: Path, cwd: str, run, *, cmux: Path, in_cmux: bool,
         if dry_run:
             return [Line("would", f"would add the palette entries to {where}, after a backup")]
         try:
-            mode = stat.S_IMODE(path.stat().st_mode)
+            mode = stat.S_IMODE(target.stat().st_mode)
             saved = backup(path, now)
             identical = saved.read_bytes() == original
         except OSError as exc:
@@ -133,14 +146,14 @@ def apply(path: Path, home: Path, cwd: str, run, *, cmux: Path, in_cmux: bool,
         if not identical:
             return [Line("failed", f"the backup {saved_where} does not match {where}; nothing changed")]
         try:
-            _replace(path, new_bytes, mode)
+            _replace(target, new_bytes, mode)
         except OSError as exc:
             return [Line("failed", f"cannot write {where}: {_reason(exc)}; it is as it was")]
         first = Line("done", f"added the palette entries to {where} (backup: {saved_where})")
 
-    check = _check(run, cmux, path)
+    check = _check(run, cmux, target)
     if check is None:
-        return [_put_back(path, original, mode, where, saved, home)]
+        return [_put_back(target, original, mode, where, saved, home)]
     return [first, check, _reload(run, cmux, in_cmux), *_closing_lines()]
 
 

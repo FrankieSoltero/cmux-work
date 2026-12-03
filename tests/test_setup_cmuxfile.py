@@ -98,7 +98,9 @@ def _snapshot(folder: Path) -> dict[str, tuple]:
         return {}
     found = {}
     for path in sorted(folder.rglob("*")):
-        if path.is_file():
+        if path.is_symlink():
+            found[str(path)] = ("link", os.readlink(path))
+        elif path.is_file():
             found[str(path)] = ("file", path.read_bytes(), stat.S_IMODE(path.stat().st_mode))
         else:
             found[str(path)] = ("dir",)
@@ -435,3 +437,92 @@ def test_apply_cleans_the_shown_path(home):
     lines = _apply(path, home, FakeRun(), dry_run=True)
     assert "\x1b" not in lines[0].text
     assert "~/odd?[31mname/cmux.json" in lines[0].text
+
+
+# --- apply: a symlinked cmux.json -----------------------------------------------
+# Dotfile managers make cmux.json a link to a file elsewhere. The edit goes
+# into the file the link points at, so the link stays a link; the printed
+# path and the backup stay where the user knows the file to be.
+
+
+@pytest.fixture
+def dotfile(home) -> Path:
+    target = home / "dotfiles" / "cmux.json"
+    target.parent.mkdir()
+    target.write_text(ORIGINAL, encoding="utf-8")
+    return target
+
+
+@pytest.fixture
+def linked(cmux_json, dotfile) -> Path:
+    cmux_json.parent.mkdir(parents=True)
+    cmux_json.symlink_to(Path("..", "..", "dotfiles", "cmux.json"))   # relative, as stow makes them
+    return cmux_json
+
+
+def _still_linked(link: Path, dotfile: Path) -> bool:
+    return link.is_symlink() and link.resolve() == dotfile.resolve()
+
+
+def test_apply_symlink_accepted_edits_the_target_and_keeps_the_link(linked, dotfile, home):
+    run = FakeRun()
+    lines = _apply(linked, home, run)
+    backup = linked.parent / f"cmux.json.bak-cmux-work-{_stamp()}"
+    assert lines == [
+        Line("done", f"added the palette entries to {SHOWN} (backup: ~/.config/cmux/{backup.name})"),
+        Line("ok", "cmux accepted the file"),
+        RELOAD_OUTSIDE,
+        *TAIL,
+    ]
+    assert _still_linked(linked, dotfile)
+    assert dotfile.read_text(encoding="utf-8") == cmuxjson.plan_edit(ORIGINAL, CWD).new_text
+    assert backup.read_text(encoding="utf-8") == ORIGINAL and not backup.is_symlink()
+    assert sorted(p.name for p in dotfile.parent.iterdir()) == ["cmux.json"]   # no stray temporary file
+    assert run.calls == [_validate_argv(dotfile.resolve())]
+
+
+def test_apply_symlink_rejected_puts_the_target_back_and_keeps_the_link(linked, dotfile, home):
+    dotfile.chmod(0o640)
+    original = dotfile.read_bytes()
+    lines = _apply(linked, home, FakeRun(validate=REJECTED))
+    assert lines == [Line("failed", f"cmux rejected the edit; {SHOWN} is as it was")]
+    assert _still_linked(linked, dotfile)
+    assert dotfile.read_bytes() == original
+    assert stat.S_IMODE(dotfile.stat().st_mode) == 0o640
+    assert sorted(p.name for p in dotfile.parent.iterdir()) == ["cmux.json"]
+
+
+def test_apply_symlink_to_a_read_only_target_is_failed(linked, dotfile, home, read_only):
+    # As home-manager makes it: the link points into a folder nobody may write.
+    dotfile.chmod(0o444)
+    read_only(dotfile.parent)
+    run = FakeRun()
+    lines = _apply(linked, home, run)
+    assert [line.status for line in lines] == ["failed"]
+    assert lines[0].text.startswith(f"cannot write {SHOWN}: ")
+    assert lines[0].text.endswith("; it is as it was")
+    assert _still_linked(linked, dotfile)
+    assert dotfile.read_text(encoding="utf-8") == ORIGINAL
+    assert run.calls == []
+
+
+def test_apply_dangling_symlink_is_left_alone(cmux_json, home):
+    cmux_json.parent.mkdir(parents=True)
+    missing = home / "dotfiles" / "cmux.json"
+    cmux_json.symlink_to(missing)
+    before = _snapshot(home)
+    run = FakeRun()
+    lines = _apply(cmux_json, home, run)
+    assert lines == _manual_lines(f"it is a link to ~/dotfiles/cmux.json, which does not exist")
+    assert _snapshot(home) == before
+    assert run.calls == []
+
+
+def test_apply_dry_run_on_a_symlink_changes_nothing(linked, dotfile, home):
+    before = _snapshot(home)
+    run = FakeRun()
+    lines = _apply(linked, home, run, in_cmux=True, dry_run=True)
+    assert [line.status for line in lines] == ["would"]
+    assert SHOWN in lines[0].text
+    assert _snapshot(home) == before
+    assert run.calls == []
