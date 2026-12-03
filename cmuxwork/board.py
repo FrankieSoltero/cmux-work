@@ -32,13 +32,18 @@ class SessionInfo:
     `role` is `workers.MAIN`, a worker name or `workers.OTHER`; `doing` is its
     surface's cleaned title; `last_active` its last event time, None when
     unknown. `pid` lets `status_cli` tell whether it was started with the
-    report-in instruction; it never appears in the JSON.
+    report-in instruction; it never appears in the JSON. `session_id` is the
+    cmux session's id and `started_at` its start time (epoch seconds), each
+    None when unknown; neither appears in the JSON. Both are defaulted so
+    callers that predate them still work.
     """
     role: str
     state: str
     doing: str | None
     last_active: float | None
     pid: int | None
+    session_id: str | None = None
+    started_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -173,6 +178,8 @@ def _session_infos(
             doing=_doing(workspace, session),
             last_active=None if session.last_event_at == _UNKNOWN_TIME else session.last_event_at,
             pid=session.pid,
+            session_id=session.session_id,
+            started_at=session.started_at,
         )
         position = surface_order.get(session.surface_id, len(surface_order))
         ranked.append(((_role_rank(role), position), info))
