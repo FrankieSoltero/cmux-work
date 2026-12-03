@@ -1,0 +1,140 @@
+#!/bin/sh
+# Set up cmux-work: find a Python 3.14 or newer and start the setup wizard,
+# `python -m cmuxwork.setup`, with every argument passed through unchanged.
+#
+# Everything else happens in the wizard. This script only gets a Python: when
+# none is found it can run `brew install python@3.14`, but only after a typed
+# yes or `--install-missing`, never on a dry run and never for `--uninstall`.
+# It scans the arguments for those few words and checks nothing else; the
+# wizard checks them once it runs. It writes no file itself.
+set -eu
+unset CDPATH
+
+VERSION_CHECK='import sys; sys.exit(0 if sys.version_info >= (3, 14) else 1)'
+QUESTION='Python 3.14 is missing. Install it with Homebrew? [y/N] '
+# CMUX_WORK_SETUP_PYTHON_PATHS (colon-separated) replaces these when non-empty.
+FIXED_PATHS=/opt/homebrew/bin/python3.14:/usr/local/bin/python3.14:/Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14
+
+say() { printf 'setup: %s\n' "$1" >&2; }
+
+needed() {
+    say "Python 3.14 or newer is needed. Install it with: brew install python@3.14 (or from https://www.python.org/downloads/), then run ./setup again."
+    exit 3
+}
+
+# True when $1 is a program that is Python 3.14 or newer. No `-P` here: an
+# older Python may not know it, and the check imports only the built-in `sys`,
+# which no file in the current folder can replace.
+python_ok() {
+    [ -f "$1" ] && [ -x "$1" ] && "$1" -c "$VERSION_CHECK" >/dev/null 2>&1
+}
+
+# Sets `python` to the first candidate that passes the check: python3.14 and
+# python3 on PATH, then the fixed paths, then $1 when given. False if none does.
+find_python() {
+    python=
+    for name in python3.14 python3; do
+        candidate=$(command -v "$name" 2>/dev/null) || continue
+        if python_ok "$candidate"; then
+            python=$candidate
+            return 0
+        fi
+    done
+    rest=${CMUX_WORK_SETUP_PYTHON_PATHS:-$FIXED_PATHS}${1:+:$1}
+    while [ -n "$rest" ]; do
+        case $rest in
+            *:*) candidate=${rest%%:*}; rest=${rest#*:} ;;
+            *) candidate=$rest; rest= ;;
+        esac
+        if [ -n "$candidate" ] && python_ok "$candidate"; then
+            python=$candidate
+            return 0
+        fi
+    done
+    return 1
+}
+
+# The repository is the folder of this script's real path, so it is found
+# when the script is started through a relative path or a symlink. Each link
+# is followed one hop at a time; a relative target is read against the folder
+# of the link that holds it.
+script=$0
+while [ -L "$script" ]; do
+    dir=$(cd -P -- "$(dirname -- "$script")" && pwd)
+    target=$(readlink -- "$script")
+    case $target in
+        /*) script=$target ;;
+        *) script=$dir/$target ;;
+    esac
+done
+repo=$(cd -P -- "$(dirname -- "$script")" && pwd)
+
+# `-P` keeps the current folder off `sys.path`: with `-m` alone Python puts
+# it first, so a `cmuxwork` package or a `shutil.py` in the folder setup is
+# started from would run in place of the real code. The chosen Python is
+# 3.14 or newer, so it has `-P` (added in 3.11).
+start() {
+    PYTHONPATH=$repo${PYTHONPATH:+:$PYTHONPATH}
+    export PYTHONPATH
+    exec "$python" -P -m cmuxwork.setup "$@"
+}
+
+if find_python; then
+    start "$@"
+fi
+
+# No Python 3.14: decide whether to install one. The words are only looked
+# for, not checked, so a pair the wizard would reject
+# (`--install-missing --no-install-missing`) is read as no.
+uninstall=0 dry_run=0 yes=0 install=0 no_install=0
+for arg in "$@"; do
+    case $arg in
+        --uninstall) uninstall=1 ;;
+        --dry-run) dry_run=1 ;;
+        --yes) yes=1 ;;
+        --install-missing) install=1 ;;
+        --no-install-missing) no_install=1 ;;
+    esac
+done
+
+if [ "$uninstall" -eq 1 ]; then
+    needed
+elif [ "$dry_run" -eq 1 ]; then
+    say "would install Python 3.14 with Homebrew"
+    exit 3
+elif [ "$no_install" -eq 1 ]; then
+    needed
+elif [ "$install" -eq 1 ]; then
+    :
+elif [ "$yes" -eq 1 ]; then
+    needed
+elif [ -t 0 ]; then
+    printf '%s' "$QUESTION"
+    read -r reply || reply=
+    case $reply in
+        [Yy] | [Yy][Ee][Ss]) ;;
+        *) needed ;;
+    esac
+else
+    needed
+fi
+
+# Homebrew changes the machine outside the repository and may update itself;
+# it runs without a time limit, shows its own progress and stops on Ctrl-C.
+if ! brew=$(command -v brew 2>/dev/null); then
+    say "Homebrew is not installed; see https://brew.sh"
+    needed
+fi
+code=0
+"$brew" install python@3.14 || code=$?
+if [ "$code" -ne 0 ]; then
+    say "brew install python@3.14 failed (exit $code)"
+    exit 1
+fi
+
+# Look again, also in Homebrew's own bin folder, which may not be on PATH yet.
+prefix=$("$brew" --prefix 2>/dev/null) || prefix=
+if find_python "${prefix:+$prefix/bin/python3.14}"; then
+    start "$@"
+fi
+needed
