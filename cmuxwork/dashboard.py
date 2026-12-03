@@ -5,6 +5,7 @@ into the screen's text and touches nothing else. Each panel is a function
 that returns its lines; `render` joins the panels with one blank line.
 """
 import time
+from typing import NamedTuple
 
 from cmuxwork import board, config, history, status_cli
 
@@ -113,6 +114,32 @@ _TODAY_TITLE = "TODAY"
 _SINCE_TITLE = "SINCE {clock}"
 _UNKNOWN_CLOCK = "--:--"
 _UNAVAILABLE = "activity unavailable: cannot read cmux's event log"
+
+# Repos: the name in 16 columns, the branch in 20 and two spaces, a 12-column
+# bar of uncommitted files on one shared scale with the count, the handoff's
+# age in 12 columns, and the session. Narrow panes drop Branch, then Handoff.
+_REPOS_TITLE = "REPOS"
+_REPO_HEADINGS = ("BRANCH", "UNCOMMITTED", "HANDOFF", "SESSION")
+_BRANCH_WIDTH = 20
+_GAP = "  "
+_REPO_BAR_WIDTH = 12
+_HANDOFF_WIDTH = 12
+_COUNT_MIN = 2
+# A bar is drawn in eighths of a column: 96 eighths fill its 12 columns.
+_EIGHTHS = " ▏▎▍▌▋▊▉"
+_BRANCH_FROM = 60
+_HANDOFF_FROM = 45
+# Counts above this are shown as it: no repository has that many files, and a
+# far longer number could not even be turned into text.
+_COUNT_MAX = 999_999_999_999
+_OPEN = "open"
+
+# Fitting the height: the panels that may be left out, in the order they go.
+_TODAY_PANEL = "Today"
+_REPOS_PANEL = "Repos"
+_ACTIVITY_PANEL = "Activity"
+_DROP_ORDER = (_TODAY_PANEL, _REPOS_PANEL, _ACTIVITY_PANEL)
+_NOT_SHOWN = "not shown, pane too short: "
 
 
 def _width(width: int | None) -> int:
@@ -474,6 +501,157 @@ def _today(totals: history.Totals, color: bool) -> list[str]:
     return [_INDENT + _paint(title, _BOLD, color) + "  " + text]
 
 
+class _Repo(NamedTuple):
+    """One Repos entry: an open or parked project's repository.
+
+    `dirty` is None when the folder is not a git repository.
+    """
+    name: str
+    branch: str | None
+    dirty: int | None
+    handoff_at: float | None
+    session: str
+    parked: bool
+
+
+def _dirty(value: int | None) -> int | None:
+    """An uncommitted count as shown: at least 0 and at most `_COUNT_MAX`; None stays None."""
+    return None if value is None else min(_COUNT_MAX, _whole(value))
+
+
+def _parked_for(seconds: float) -> str:
+    """`parked N d`, `N h` or `N min` (floored, the largest unit that is not zero)."""
+    total = _whole(seconds)
+    if total >= 86400:
+        return f"{_PARKED_LABEL} {total // 86400} d"
+    if total >= 3600:
+        return f"{_PARKED_LABEL} {total // 3600} h"
+    return f"{_PARKED_LABEL} {total // 60} min"
+
+
+def _handoff_age(handoff_at: float | None, now: float) -> str:
+    """`status_cli._handoff`'s age of the handoff; a time that is not a number counts as none."""
+    try:
+        return status_cli._handoff(handoff_at, now)
+    except (OverflowError, ValueError):
+        return status_cli._handoff(None, now)
+
+
+def _repo_entries(rows: list[board.Row], parked: list[board.ParkedRow],
+                  now: float) -> list[_Repo]:
+    """Each open project once (its first row), then each parked row; most uncommitted first.
+
+    A count of None sorts as 0; equal counts go by name, ignoring case.
+    """
+    entries = []
+    seen = set()
+    for row in rows:
+        if row.project in seen:
+            continue
+        seen.add(row.project)
+        session = (status_cli.STATE_LABELS[board.OUTSIDE_CMUX]
+                   if row.state == board.OUTSIDE_CMUX else _OPEN)
+        entries.append(_Repo(row.project, row.branch, _dirty(row.dirty), row.handoff_at,
+                             session, False))
+    for item in parked:
+        entries.append(_Repo(item.project, item.branch, _dirty(item.dirty), item.handoff_at,
+                             _parked_for(now - item.parked_at), True))
+    entries.sort(key=lambda entry: (-(entry.dirty or 0), entry.name.casefold()))
+    return entries
+
+
+def _repo_bar(count: int, most: int) -> str:
+    """`count` as a share of `most` in eighths of 12 columns, padded to 12.
+
+    A count above 0 shows at least one eighth; all spaces when `most` is 0.
+    """
+    if not most:
+        return " " * _REPO_BAR_WIDTH
+    eighths = int(count / most * _REPO_BAR_WIDTH * 8 + 0.5)
+    if count > 0:
+        eighths = max(1, eighths)
+    bar = _FULL_BLOCK * (eighths // 8) + (_EIGHTHS[eighths % 8] if eighths % 8 else "")
+    return f"{bar:<{_REPO_BAR_WIDTH}}"
+
+
+def _repos(rows: list[board.Row], parked: list[board.ParkedRow], now: float, color: bool,
+           width: int) -> list[str]:
+    """Every open and parked project's branch, uncommitted files, handoff age and session.
+
+    The bar shares one scale: the largest count fills it. Below `_BRANCH_FROM`
+    columns there is no Branch column, below `_HANDOFF_FROM` no Handoff either.
+    A parked entry is dim but for its bar and count; an open entry's handoff
+    older than `config.STALE_SECONDS` is red. No panel when there is no entry.
+    """
+    entries = _repo_entries(rows, parked, now)
+    if not entries:
+        return []
+    most = max(entry.dirty or 0 for entry in entries)
+    digits = max(_COUNT_MIN, len(str(most)))
+    with_branch = width >= _BRANCH_FROM
+    with_handoff = width >= _HANDOFF_FROM
+    branch, uncommitted, handoff, session = _REPO_HEADINGS
+    heading = [_INDENT, _cell(_REPOS_TITLE, _NAME_WIDTH, _BOLD, color)]
+    if with_branch:
+        heading.append(_cell(branch, _BRANCH_WIDTH + len(_GAP), _DIM, color))
+    heading.append(_cell(uncommitted, _REPO_BAR_WIDTH + 1 + digits + len(_GAP), _DIM, color))
+    if with_handoff:
+        heading.append(_cell(handoff, _HANDOFF_WIDTH, _DIM, color))
+    heading.append(_paint(session, _DIM, color))
+    lines = ["".join(heading)]
+    for entry in entries:
+        faded = _DIM if entry.parked else None
+        parts = [_INDENT, _cell(entry.name, _NAME_WIDTH, faded, color)]
+        if with_branch:
+            text = (status_cli.NONE_CELL if entry.branch is None
+                    else status_cli._shorten(status_cli._clean(entry.branch), _BRANCH_WIDTH))
+            shown = _paint(text, faded, color) if faded else text
+            parts.append(shown + " " * (_BRANCH_WIDTH - len(text)) + _GAP)
+        count = status_cli.NONE_CELL if entry.dirty is None else str(entry.dirty)
+        shown = _paint(count, _DIM, color) if entry.dirty == 0 else count
+        parts.append(_repo_bar(entry.dirty or 0, most) + " " + " " * (digits - len(count))
+                     + shown + _GAP)
+        if with_handoff:
+            age = _handoff_age(entry.handoff_at, now)
+            colour = faded
+            if (not entry.parked and entry.handoff_at is not None
+                    and now - entry.handoff_at > config.STALE_SECONDS):
+                colour = _RED
+            parts.append(_cell(age, _HANDOFF_WIDTH, colour, color))
+        parts.append(_paint(entry.session, faded, color) if faded else entry.session)
+        lines.append("".join(parts).rstrip(" "))
+    return lines
+
+
+def _line_count(panels: list[tuple[str | None, list[str]]]) -> int:
+    """How many lines `panels` print as: their lines and one blank line between each two."""
+    return sum(len(lines) for _, lines in panels) + max(0, len(panels) - 1)
+
+
+def _fit(panels: list[tuple[str | None, list[str]]], height: int | None) -> list[list[str]]:
+    """The panels' lines, with whole panels left out until they fit `height` rows.
+
+    `panels` are (name, lines), the name None for a panel that always stays.
+    When they do not fit, panels go in `_DROP_ORDER` (one not present is
+    passed over) until the rest and the closing note (a blank line and one
+    line naming what went) fit, or all of them are gone. `height` None, 0 or
+    below means the pane's size is unknown: nothing is left out.
+    """
+    if height is None or height <= 0 or _line_count(panels) <= height:
+        return [lines for _, lines in panels]
+    removed = []
+    for name in _DROP_ORDER:
+        if _line_count(panels) + 2 <= height:
+            break
+        if any(found == name for found, _ in panels):
+            panels = [(found, lines) for found, lines in panels if found != name]
+            removed.append(name)
+    kept = [lines for _, lines in panels]
+    if removed:
+        kept.append([_INDENT + _NOT_SHOWN + ", ".join(removed)])
+    return kept
+
+
 def render(rows: list[board.Row], parked: list[board.ParkedRow],
            activity: history.Activity | None, now: float, *, color: bool,
            width: int | None, height: int | None) -> str:
@@ -482,27 +660,34 @@ def render(rows: list[board.Row], parked: list[board.ParkedRow],
     `width` None means unknown (DEFAULT_WIDTH is used). No line is wider than
     the width: a longer one is cut with an ellipsis. `activity` None means
     cmux's event log could not be read: one line says so in place of the
-    Activity and Today panels. `height` is not used yet.
+    Activity and Today panels. `height` is the pane's rows: when the panels
+    do not fit, Today, Repos and Activity are left out in that order (see
+    `_fit`); None, 0 or below means unknown.
     """
     w = _width(width)
-    panels = [_header(now, color, w)]
+    # (name, lines): a named panel may be left out to fit the height.
+    panels: list[tuple[str | None, list[str]]] = [(None, _header(now, color, w))]
     if not rows and not parked:
-        panels.append([_INDENT + EMPTY])
+        panels.append((None, [_INDENT + EMPTY]))
     else:
-        panels.append(_state_bar(rows, parked, color, w))
-        panels.append(_needs_you(rows, now, color))
+        panels.append((None, _state_bar(rows, parked, color, w)))
+        panels.append((None, _needs_you(rows, now, color)))
         # With only parked projects there is no session to list: no heading over nothing.
         if rows:
-            panels.append(_sessions(rows, now, color, w))
+            panels.append((None, _sessions(rows, now, color, w)))
         if activity is None:
-            panels.append([_INDENT + _paint(_UNAVAILABLE, _DIM, color)])
+            panels.append((None, [_INDENT + _paint(_UNAVAILABLE, _DIM, color)]))
         else:
             chart = _activity(rows, activity, color, w)
             if chart:
-                panels.append(chart)
-            panels.append(_today(activity.totals, color))
+                panels.append((_ACTIVITY_PANEL, chart))
+        repos = _repos(rows, parked, now, color, w)
+        if repos:
+            panels.append((_REPOS_PANEL, repos))
+        if activity is not None:
+            panels.append((_TODAY_PANEL, _today(activity.totals, color)))
     lines = []
-    for panel in panels:
+    for panel in _fit(panels, height):
         if lines:
             lines.append("")
         lines.extend(status_cli._cut(line, w) for line in panel)

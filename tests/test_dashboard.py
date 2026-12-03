@@ -78,6 +78,20 @@ def draw(rows=None, parked=None, *, color=False, width=81, height=None, activity
 CELL = history.CELL_SECONDS
 UNAVAILABLE = " activity unavailable: cannot read cmux's event log"
 LEGEND = " ▂▄▆█ working, taller is more tool calls   ━ waiting on you   · idle"
+# The plan's Repos reference block for the board fixture at width 81.
+REPOS_BLOCK = [
+    " REPOS           BRANCH                UNCOMMITTED      HANDOFF     SESSION",
+    " toolshed        main                  ████████████ 54  1 day old   parked 1 d",
+    " orbit           fix/api-memory-visi…  ███▍         15  today       open",
+    " atlas-api       main                  ██▌          11  today       open",
+    " quartz          main                                0  5 days old  open",
+]
+
+
+def repo(name: str, branch: str, bar: str, count: str, handoff: str, session: str,
+         n: int = 2) -> str:
+    """A Repos entry line with colour off and every column shown."""
+    return f" {name:<16}{branch:<20}  {bar:<12} {count:>{n}}  {handoff:<12}{session}".rstrip()
 
 
 def cell(state: str = "idle", calls: int = 0) -> history.Cell:
@@ -408,9 +422,11 @@ def test_parked_only_board_has_no_sessions_panel():
     for color in (False, True):
         lines = lines_of(draw([], [parked_row("x")], color=color))
         plain = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines]
-        # No log was read (`activity` None), so the unavailable line ends the board.
+        # No log was read (`activity` None): the unavailable line, then Repos.
         assert plain[2:] == [" 0 sessions in 0 projects", " ◌ 1 parked", "",
-                             " NEEDS YOU", " Nothing needs you.", "", UNAVAILABLE]
+                             " NEEDS YOU", " Nothing needs you.", "", UNAVAILABLE,
+                             "", REPOS_BLOCK[0],
+                             repo("x", "main", "", "0", "none", "parked 1 d")]
         assert not any("SESSIONS" in line for line in plain)
 
 
@@ -519,6 +535,8 @@ def test_fixture_needs_you_and_sessions():
         # No log was read (`activity` None): the unavailable line follows Sessions.
         "",
         UNAVAILABLE,
+        "",
+        *REPOS_BLOCK,
     ]
 
 
@@ -620,6 +638,8 @@ def test_fixture_activity_and_today():
         "   └ w1           " + " " * 40 + "▁" * 22,
         " quartz           " + "·" * 62,
         LEGEND,
+        "",
+        *REPOS_BLOCK,
         "",
         " TODAY  1,284 tool calls · 31 prompts · waited on you 23 min (longest 9 min)",
     ]
@@ -802,11 +822,15 @@ def test_today_partial_is_titled_since():
 
 
 def test_activity_unavailable():
-    for rows, parked in ((fixture_rows(), fixture_parked()), ([], [parked_row("x")])):
+    x_repos = [REPOS_BLOCK[0], repo("x", "main", "", "0", "none", "parked 1 d")]
+    for rows, parked, repos in ((fixture_rows(), fixture_parked(), REPOS_BLOCK),
+                                ([], [parked_row("x")], x_repos)):
         lines = lines_of(draw(rows, parked))
-        assert lines[-2:] == ["", UNAVAILABLE]
+        # The unavailable line is followed only by the Repos panel.
+        at = lines.index(UNAVAILABLE)
+        assert lines[at - 1:] == ["", UNAVAILABLE, "", *repos]
         assert not any(line.startswith((" ACTIVITY", " TODAY", " SINCE")) for line in lines)
-    assert lines_of(draw(color=True))[-1] == f" {DIM}{UNAVAILABLE[1:]}{_RESET}"
+    assert f" {DIM}{UNAVAILABLE[1:]}{_RESET}" in lines_of(draw(color=True))
 
 
 def test_empty_board_ignores_activity():
@@ -922,3 +946,245 @@ def test_odd_activity_content_never_raises():
     chart = panel(draw(rows, [], width=1000, activity=odd[1]), "ACTIVITY")
     assert chart[0].startswith(" ACTIVITY  last 24 h ")
     assert max(len(line) for line in chart[1:-1]) <= 18 + 288
+
+
+# --- Repos ----------------------------------------------------------------------
+
+
+def names_in(lines: list[str]) -> list[str]:
+    """The names of a Repos panel's entries, in order."""
+    return [line[1:17].rstrip() for line in lines[1:]]
+
+
+def test_fixture_repos_reference_block():
+    assert panel(draw(), "REPOS") == REPOS_BLOCK
+    assert panel(draw(activity=fixture_activity()), "REPOS") == REPOS_BLOCK
+
+
+def test_repos_entries_are_listed_once_and_sorted():
+    rows = [row("beta", dirty=3), row("Alpha", dirty=3), row("beta", dirty=99, branch="dup"),
+            row("gamma", dirty=0), row("delta", dirty=7)]
+    parked = [parked_row("ALPS", dirty=3), parked_row("Zed", dirty=7)]
+    lines = panel(draw(rows, parked, width=None), "REPOS")
+    # Largest count first, then by name ignoring case; the second `beta` row is skipped.
+    assert names_in(lines) == ["delta", "Zed", "Alpha", "ALPS", "beta", "gamma"]
+    assert not any("dup" in line or "99" in line for line in lines)
+
+
+def test_repos_heading_and_count_width():
+    lines = panel(draw([row("a", dirty=12345), row("b", dirty=7)], [], width=None), "REPOS")
+    assert lines == [
+        f" {'REPOS':<16}{'BRANCH':<22}{'UNCOMMITTED':<20}{'HANDOFF':<12}SESSION",
+        repo("a", "main", "█" * 12, "12345", "none", "open", n=5),
+        # 7 / 12345 of the bar rounds to nothing, but a count above 0 shows at least an eighth.
+        repo("b", "main", "▏", "7", "none", "open", n=5),
+    ]
+    lines = panel(draw([row("a", dirty=5)], [], width=None), "REPOS")
+    assert lines == [f" {'REPOS':<16}{'BRANCH':<22}{'UNCOMMITTED':<17}{'HANDOFF':<12}SESSION",
+                     repo("a", "main", "█" * 12, "5", "none", "open")]
+    lines = panel(draw([row("a", dirty=100)], [], width=None), "REPOS")
+    assert lines[0] == f" {'REPOS':<16}{'BRANCH':<22}{'UNCOMMITTED':<18}{'HANDOFF':<12}SESSION"
+    assert lines[1] == repo("a", "main", "█" * 12, "100", "none", "open", n=3)
+
+
+def test_repos_bar_eighths_and_rounding():
+    # The largest count is 96, so a count of k fills k eighths of the 12 columns.
+    rows = [row(f"p{k:02d}", dirty=k) for k in (96, 95, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)]
+    lines = panel(draw(rows, [], width=None), "REPOS")
+    assert [line[39:51].rstrip() for line in lines[1:]] == [
+        "█" * 12, "█" * 11 + "▉", "█▏", "█", "▉", "▊", "▋", "▌", "▍", "▎", "▏", ""]
+    # Rounded to the nearest eighth: 1 of 3 is 32 eighths; 1 of 16 is 6; 15 of 54 is 26.67.
+    for counts, bar in (((3, 1), "████"), ((16, 1), "▊"), ((54, 15), "███▍")):
+        lines = panel(draw([row("a", dirty=counts[0]), row("b", dirty=counts[1])], [],
+                           width=None), "REPOS")
+        assert lines[2][39:51] == f"{bar:<12}"
+    # Every count 0: no bar at all.
+    lines = panel(draw([row("a", dirty=0)], [], width=None), "REPOS")
+    assert lines[1] == repo("a", "main", "", "0", "none", "open")
+
+
+def test_repos_session_cell():
+    rows = [row("open", state="running"), row("outside", state="outside_cmux"),
+            row("nosession", state="no_session")]
+    parked = [parked_row("days", parked_at=NOW - 3 * 86400 - 5),
+              parked_row("hours", parked_at=NOW - 2 * 3600 - 59),
+              parked_row("minutes", parked_at=NOW - 59 * 60 - 59),
+              parked_row("seconds", parked_at=NOW - 59),
+              parked_row("future", parked_at=NOW + 500)]
+    lines = panel(draw(rows, parked, width=None), "REPOS")
+    sessions = {line[1:17].rstrip(): line[68:] for line in lines[1:]}
+    assert sessions == {
+        "open": "open", "outside": "outside cmux", "nosession": "open",
+        "days": "parked 3 d", "hours": "parked 2 h", "minutes": "parked 59 min",
+        "seconds": "parked 0 min", "future": "parked 0 min",
+    }
+
+
+def test_repos_columns_never_touch():
+    rows = [row("abcdefghijklmnop", branch="b" * 21, dirty=1, handoff_at=NOW - 1000 * 86400),
+            row("q", branch="c" * 20, dirty=1, handoff_at=NOW - 99 * 86400)]
+    lines = panel(draw(rows, [], width=None), "REPOS")
+    assert lines[1:] == [
+        # The name shows at most 15 characters and the handoff 11: a space always follows.
+        " abcdefghijklmn… " + "b" * 19 + "…  " + "█" * 12 + "  1  1000 days … open",
+        repo("q", "c" * 20, "█" * 12, "1", "99 days old", "open"),
+    ]
+
+
+def test_repos_narrow_widths():
+    rows = [row("a", dirty=5, handoff_at=NOW - 3600)]
+    full = [f" {'REPOS':<16}{'BRANCH':<22}{'UNCOMMITTED':<17}{'HANDOFF':<12}SESSION",
+            repo("a", "main", "█" * 12, "5", "today", "open")]
+    no_branch = [f" {'REPOS':<16}{'UNCOMMITTED':<17}{'HANDOFF':<12}SESSION",
+                 f" {'a':<16}{'█' * 12}  5  {'today':<12}open"]
+    neither = [f" {'REPOS':<16}{'UNCOMMITTED':<17}SESSION",
+               f" {'a':<16}{'█' * 12}  5  open"]
+    for width, expected in ((60, full), (59, no_branch), (45, no_branch), (44, neither)):
+        # Lines longer than the width are cut, as every line is.
+        assert panel(draw(rows, [], width=width), "REPOS") == [status_cli._cut(line, width)
+                                                               for line in expected]
+    assert len(no_branch[1]) <= 59 and len(neither[1]) <= 44
+    # Under 30 the width is 30: no Branch and no Handoff, and the line is cut.
+    assert panel(draw(rows, [], width=20), "REPOS") == [status_cli._cut(line, 30)
+                                                        for line in neither]
+
+
+def test_repos_colour_on():
+    red = "\x1b[91m"
+    lines = panel(draw(color=True), f"{BOLD}REPOS")
+    assert lines == [
+        f" {BOLD}REPOS{_RESET}" + " " * 11 + f"{DIM}BRANCH{_RESET}" + " " * 16
+        + f"{DIM}UNCOMMITTED{_RESET}" + " " * 6 + f"{DIM}HANDOFF{_RESET}" + " " * 5
+        + f"{DIM}SESSION{_RESET}",
+        f" {DIM}toolshed{_RESET}" + " " * 8 + f"{DIM}main{_RESET}" + " " * 18
+        + "████████████ 54  " + f"{DIM}1 day old{_RESET}" + " " * 3 + f"{DIM}parked 1 d{_RESET}",
+        REPOS_BLOCK[2],
+        REPOS_BLOCK[3],
+        " quartz          main" + " " * 32 + f"{DIM}0{_RESET}  {red}5 days old{_RESET}  open",
+    ]
+    assert [strip(line) for line in lines] == REPOS_BLOCK
+
+
+def test_repos_colour_of_handoff_and_count():
+    red = "\x1b[91m"
+    rows = [row("edge", handoff_at=NOW - 259200), row("old", handoff_at=NOW - 259201),
+            row("nil", handoff_at=None)]
+    parked = [parked_row("park", handoff_at=NOW - 10**6, dirty=4)]
+    lines = panel(draw(rows, parked, color=True, width=None), f"{BOLD}REPOS")
+    zero = " " * 14 + f"{DIM}0{_RESET}  "
+    assert lines[1:] == [
+        # A parked entry is dim except its bar and its count; its old handoff is not red.
+        f" {DIM}park{_RESET}" + " " * 12 + f"{DIM}main{_RESET}" + " " * 18 + "█" * 12
+        + "  4  " + f"{DIM}11 days old{_RESET} {DIM}parked 1 d{_RESET}",
+        # Exactly STALE_SECONDS old is not older than it.
+        f" {'edge':<16}main" + " " * 18 + zero + "3 days old  open",
+        f" {'nil':<16}main" + " " * 18 + zero + "none        open",
+        f" {'old':<16}main" + " " * 18 + zero + f"{red}3 days old{_RESET}  open",
+    ]
+    plain = panel(draw(rows, parked, width=None), "REPOS")
+    assert [strip(line) for line in lines] == plain
+
+
+def test_repos_odd_values_never_raise():
+    rows = [row("neg", dirty=-5), row("huge", dirty=10**5000),
+            row("none", dirty=None, branch=None, handoff_at=None), row("empty", branch="", dirty=1),
+            row("neg", dirty=3), row("inf", handoff_at=float("inf")),
+            row("nan", handoff_at=float("nan"))]
+    parked = [parked_row("future", parked_at=NOW + 9999), parked_row("dup"), parked_row("dup"),
+              parked_row("odd", parked_at=float("nan"), handoff_at=float("-inf"))]
+    for width in (30, 44, 59, 81, None):
+        for color in (False, True):
+            text = draw(rows, parked, width=width, color=color)
+            limit = 100 if width is None else max(30, width)
+            assert all(status_cli._visible_len(line) <= limit for line in lines_of(text))
+    lines = panel(draw(rows, parked, width=None), "REPOS")
+    # None counts as 0 for the order; the second `neg` row is skipped; parked rows all stay.
+    assert names_in(lines) == ["huge", "empty", "dup", "dup", "future", "inf", "nan", "neg",
+                               "none", "odd"]
+    by_name = {line[1:17].rstrip(): line for line in lines[1:]}
+    big = "999999999999"
+    assert by_name["huge"] == repo("huge", "main", "█" * 12, big, "none", "open", n=12)
+    assert by_name["empty"] == repo("empty", "", "▏", "1", "none", "open", n=12)
+    assert by_name["neg"] == repo("neg", "main", "", "0", "none", "open", n=12)
+    # Not a git repository: no count, shown as `—` in the count's place.
+    assert by_name["none"] == repo("none", "—", "", "—", "none", "open", n=12)
+    assert by_name["future"] == repo("future", "main", "", "0", "none", "parked 0 min", n=12)
+    assert by_name["inf"] == repo("inf", "main", "", "0", "none", "open", n=12)
+    assert by_name["odd"] == repo("odd", "main", "", "0", "none", "parked 0 min", n=12)
+
+
+def test_repos_hostile_text_is_cleaned():
+    clean = draw([row("p", branch="fix-a-b", dirty=2)], [parked_row("q", branch="main")])
+    hostile = draw([row("p", branch="fix\x1b[31m\nb", dirty=2)],
+                   [parked_row("q\x1b\nr", branch="ma\x1b[2Jin")])
+    assert len(lines_of(hostile)) == len(lines_of(clean))
+    assert "\x1b" not in hostile
+    assert panel(hostile, "REPOS")[1:] == [
+        repo("p", "fix?[31m?b", "█" * 12, "2", "none", "open"),
+        repo("q??r", "ma?[2Jin", "", "0", "none", "parked 1 d"),
+    ]
+    coloured = draw([row("p", branch="fix\x1b[31m\nb", dirty=2)],
+                    [parked_row("q\x1b\nr", branch="ma\x1b[2Jin")], color=True)
+    assert set(re.findall(r"\x1b\[[0-9;]*m", coloured)) <= {BOLD, DIM, _BLUE, _YELLOW, _RESET,
+                                                            "\x1b[91m"}
+    assert coloured.count("\x1b") == len(re.findall(r"\x1b\[[0-9;]*m", coloured))
+
+
+def test_empty_board_has_no_repos():
+    for height in (None, 1, 2):
+        assert lines_of(draw([], [], height=height))[1:] == ["", " No projects open."]
+
+
+# --- Height ---------------------------------------------------------------------
+
+
+NOTE = " not shown, pane too short: "
+
+
+def test_height_that_fits_removes_nothing():
+    text = draw(activity=fixture_activity())
+    assert len(lines_of(text)) == 30
+    # 0 or a negative height means the size is unknown, not that nothing fits.
+    for height in (None, 30, 31, 500, 0, -3):
+        assert draw(activity=fixture_activity(), height=height) == text
+
+
+def test_short_height_removes_whole_panels_in_order():
+    full = lines_of(draw(activity=fixture_activity()))
+    # full: Sessions ends at 14, Activity is 16 to 21, Repos 23 to 27, Today 29.
+    assert full[16].startswith(" ACTIVITY") and full[23] == REPOS_BLOCK[0]
+    for height in range(24, 30):
+        # Without Today alone, 28 lines and the note's 2 do not fit: Repos goes too.
+        assert lines_of(draw(activity=fixture_activity(), height=height)) == \
+            full[:22] + ["", NOTE + "Today, Repos"]
+    for height in (23, 17, 16, 5, 1):
+        # Below 17 nothing more can go: header, state bar, Needs you and Sessions stay.
+        assert lines_of(draw(activity=fixture_activity(), height=height)) == \
+            full[:15] + ["", NOTE + "Today, Repos, Activity"]
+    # Colour on removes the same panels (the state bar's glyphs differ by design).
+    coloured = strip(draw(activity=fixture_activity(), height=20, color=True))
+    plain = draw(activity=fixture_activity(), height=20)
+    assert coloured[coloured.index(" NEEDS YOU"):] == plain[plain.index(" NEEDS YOU"):]
+    assert len(lines_of(coloured)) == len(lines_of(plain))
+
+
+def test_short_height_passes_over_absent_panels():
+    # No log read: no Activity, no Today; the unavailable line always stays.
+    full = lines_of(draw())
+    assert len(full) == 23 and full[16] == UNAVAILABLE
+    for height in (22, 19, 1):
+        assert lines_of(draw(height=height)) == full[:17] + ["", NOTE + "Repos"]
+    # A log with no lane for any session: no Activity panel, so Today then Repos go.
+    empty = activity_of({})
+    full = lines_of(draw(activity=empty))
+    assert len(full) == 23 and full[16] == REPOS_BLOCK[0]
+    assert lines_of(draw(activity=empty, height=22)) == full[:15] + ["", NOTE + "Today, Repos"]
+    # Only parked projects: Repos goes; the counts, Needs you and the unavailable line stay.
+    full = lines_of(draw([], [parked_row("x")]))
+    assert lines_of(draw([], [parked_row("x")], height=5)) == full[:9] + ["", NOTE + "Repos"]
+
+
+def test_short_height_fixture():
+    lines = lines_of(draw(activity=fixture_activity(), height=20))
+    assert lines[-1].startswith(NOTE) and "Today" in lines[-1]
+    assert lines[-2] == ""
