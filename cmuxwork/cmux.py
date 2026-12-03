@@ -6,6 +6,7 @@ forms follow `Docs/cmux-facts.md`, which records what cmux 0.64.4 accepts.
 import json
 import os
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +17,11 @@ TREE_ARGS = ["--id-format", "both", "tree", "--all", "--json"]
 _GLOBAL_VALUE_OPTIONS = {"--id-format"}
 _BARE_PROGRAMS = {"claude", "zsh", "bash", "fish"}
 _PATH_PREFIXES = ("~", "/", "…")
+# cmux 0.65.2 answers `new-workspace` and `new-split` before `tree` lists what
+# they made (seen live: listed 0.04 s to 0.23 s later), so both poll the tree.
+_LISTED_TRIES = 30
+_LISTED_INTERVAL = 0.1
+_sleep = time.sleep  # test seam: tests replace it so they do no real waiting
 
 
 class CmuxError(RuntimeError):
@@ -147,10 +153,14 @@ def new_workspace(name: str, cwd: Path, layout: dict, *, focus: bool = True) -> 
             "true" if focus else "false",
         ]
     )
-    created = find_workspace(name)
-    if created is None:
-        raise CmuxError(f"cmux created no workspace titled {name!r}")
-    return created
+    for attempt in range(_LISTED_TRIES):
+        if attempt:
+            _sleep(_LISTED_INTERVAL)
+        created = find_workspace(name)
+        if created is not None:
+            return created
+    waited = (_LISTED_TRIES - 1) * _LISTED_INTERVAL
+    raise CmuxError(f"cmux created no workspace titled {name!r} (not listed after {waited:g}s)")
 
 
 def _terminal_refs(workspace_ref: str, workspaces: list[Workspace]) -> dict[str, Surface]:
@@ -168,7 +178,8 @@ def new_split(workspace_ref: str, surface_ref: str, direction: str = "right") ->
     """Split `surface_ref` in `direction` without moving focus; return the new terminal.
 
     The new surface is the one terminal in the workspace that the tree did not
-    list before the split (`Docs/master-agent-facts.md`, P7).
+    list before the split (`Docs/master-agent-facts.md`, P7). The tree is read
+    again until it lists a new terminal, because cmux answers first.
     """
     before = _terminal_refs(workspace_ref, tree())
     run(
@@ -183,11 +194,20 @@ def new_split(workspace_ref: str, surface_ref: str, direction: str = "right") ->
             "false",
         ]
     )
-    after = _terminal_refs(workspace_ref, tree())
-    added = [surface for ref, surface in after.items() if ref not in before]
+    added: list[Surface] = []
+    for attempt in range(_LISTED_TRIES):
+        if attempt:
+            _sleep(_LISTED_INTERVAL)
+        after = _terminal_refs(workspace_ref, tree())
+        added = [surface for ref, surface in after.items() if ref not in before]
+        if added:
+            break
     if len(added) != 1:
+        waited = (_LISTED_TRIES - 1) * _LISTED_INTERVAL
+        note = "" if added else f" (waited {waited:g}s)"
         raise CmuxError(
-            f"cmux new-split in {workspace_ref} added {len(added)} terminal surfaces, expected 1"
+            f"cmux new-split in {workspace_ref} added {len(added)} terminal surfaces, "
+            f"expected 1{note}"
         )
     return added[0]
 

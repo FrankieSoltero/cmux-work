@@ -844,3 +844,46 @@ edits in two tasks only. A reviewer caught one edit that loosened a check
 panel by panel, write each panel's tests against that panel's lines from the
 start, and have the reviewer compare every edited assertion with its
 original.
+
+## 2026-12-02 — cmux 0.65.2 answers before its tree is updated
+
+### Defect: `cmux-work home` failed after a cmux update
+
+**What happened.** After cmux went from 0.64.4 to 0.65.2, `cmux-work home`
+printed `cmux created no workspace titled 'Home'` and exited 1, although the
+`Home` workspace had been created. It was left blank, unpinned, with no board
+and no master. The `Home board` palette entry runs the same command, so it
+left its launcher workspace open with the error. `cmux-work <project>`
+creates its workspace through the same function; it was not run while broken.
+
+**Cause.** `cmux.new_workspace` runs `new-workspace` and reads `tree` at
+once to find what it made. On 0.64.4 the tree already listed it. On 0.65.2
+`new-workspace` answers `OK workspace:<n>` in about 0.02 s, and a `tree` read
+0.04 s after the start does not list the workspace yet; one read at 0.23 s
+does. `new-split` behaves the same way (answer at 0.02 s, listed by 0.14 s),
+so `cmux.new_split` would have failed with `added 0 terminal surfaces`.
+No test saw it, because the fakes list the new workspace on the first read.
+
+**Fix.** Both functions in `cmuxwork/cmux.py` now read the tree again, 0.1 s
+apart for up to 2.9 s, until it lists the new workspace or a new terminal.
+Pinned by `test_new_workspace_waits_until_the_tree_lists_it` and
+`test_new_split_waits_until_the_tree_lists_the_new_surface`.
+
+**What to do instead.** Treat an `OK` from a cmux command that creates
+something as "accepted", not "visible": anything read from `tree` straight
+after must be polled for. After a cmux update, run `cmux-work home` once by
+hand (without `CMUX_WORK_EPHEMERAL`) before trusting the palette entries.
+
+### Observation: a failed create leaves a workspace that the next run trusts
+
+The failed run left a two-pane `Home` with two idle shells. A later
+`cmux-work home` finds a two-pane `Home` and only focuses it, so the board and
+the master never start. Recovery is to close that `Home` by hand and run the
+command again. Not changed by this fix.
+
+### Observation: cmux 0.65.2 prints an alias notice on stderr
+
+`new-workspace`, `close-workspace` and `list-workspaces` now print
+`'<name>' is now an alias for 'cmux workspace <verb>'` on stderr and still
+exit 0. Harmless today: `cmux.run` reads stderr only on a non-zero exit. The
+notice says the old names keep working; `CMUX_QUIET=1` silences it.
