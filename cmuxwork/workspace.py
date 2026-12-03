@@ -37,7 +37,7 @@ _RESUME_ID = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 _CLAUDE_COMMAND = "claude"
 # Spec Revision 4: every session cmux-work starts opens in auto mode.
 _AUTO_MODE = "--permission-mode auto"
-_HOME_COMMAND = "work-status --watch"
+_HOME_COMMAND = "work-status --dash"
 _MASTER_START_PROMPT = "Start up."
 # Decision C17: the master's rules are its folder's project settings, not a
 # `--settings` flag, which would replace the one cmux's `claude` wrapper adds.

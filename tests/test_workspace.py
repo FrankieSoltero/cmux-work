@@ -547,7 +547,7 @@ def test_home_new_creates_two_panes_starts_board_and_master_pins_charcoal_moves_
     assert fake.log == [
         ("find_workspace", "Home"),
         ("new_workspace", "Home", root, workspace.HOME_LAYOUT, True),
-        ("send_text", "surface:20", "work-status --watch"),
+        ("send_text", "surface:20", "work-status --dash"),
         ("send_key", "surface:20", "enter"),
         ("tree",),
         ("send_text", "surface:21", _master_command()),
@@ -592,7 +592,7 @@ def test_home_new_master_surface_never_ready_raises_and_types_no_master(fake, ro
     assert fake.names().count("tree") == workspace._SURFACE_READY_TRIES == 20
     assert fake.log.count(("sleep", workspace._SURFACE_READY_INTERVAL)) == 19
     assert workspace._SURFACE_READY_INTERVAL == 0.5
-    assert _typed(fake) == [("send_text", "surface:20", "work-status --watch"),
+    assert _typed(fake) == [("send_text", "surface:20", "work-status --dash"),
                             ("send_key", "surface:20", "enter")]
     fake.log.clear()
     assert workspace.cmd_home() == 1

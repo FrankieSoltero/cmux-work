@@ -6,13 +6,14 @@ three process seams (cmux.run, sessions.run_ps/run_lsof, discovery.run_git)
 fail the test if anything reaches them, so the real cmux, process table, git,
 state file and transcripts are never touched.
 """
+import json
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from cmuxwork import board, cmux, config, discovery, projects, sessions, workers
+from cmuxwork import board, cmux, config, discovery, projects, sessions, status_cli, workers
 from cmuxwork.board import ParkedRow, Row, SessionInfo
 from cmuxwork.cmux import CmuxError, Surface, Workspace
 from cmuxwork.projects import Project
@@ -128,9 +129,10 @@ def ws(title: str, wid: str, *surfaces: Surface, description: str | None = None)
 
 
 def sess(sid: str, wid: str, cwd: Path, *, state: str = IDLE, surface: str | None = None,
-         pid: int | None = None, at: float = NOW - 60) -> Session:
+         pid: int | None = None, at: float = NOW - 60,
+         started_at: float | None = None) -> Session:
     return Session(session_id=sid, workspace_id=wid, surface_id=surface, cwd=cwd, pid=pid,
-                   state=state, last_event_at=at)
+                   state=state, last_event_at=at, started_at=started_at)
 
 
 def proj(fake: Fake, name: str, *, parked_at=None, stop_failed_at=None) -> Project:
@@ -705,7 +707,7 @@ def worker_cwd(fake: Fake, project: str, worker: str) -> Path:
 
 def test_ms_session_info_fields_and_row_default():
     assert list(SessionInfo.__dataclass_fields__) == [
-        "role", "state", "doing", "last_active", "pid",
+        "role", "state", "doing", "last_active", "pid", "session_id", "started_at",
     ]
     assert SessionInfo.__dataclass_params__.frozen
     row = Row(project="p", state="idle", doing=None, last_active=None, branch=None, dirty=0,
@@ -724,9 +726,9 @@ def test_ms_sessions_on_a_row(fake):
     ]
     assert only_row(fake).sessions == (
         SessionInfo(role="main", state="idle", doing="Main job", last_active=NOW - 3600,
-                    pid=500),
+                    pid=500, session_id="a"),
         SessionInfo(role="w1", state="running", doing="Worker job", last_active=NOW - 30,
-                    pid=501),
+                    pid=501, session_id="b"),
     )
 
 
@@ -736,7 +738,8 @@ def test_ms_session_unknowns_are_none(fake):
     fake.sessions = [sess("a", "W1", fake.root / "demo_skill", surface="S-NOWHERE", pid=None,
                           at=0.0)]
     assert only_row(fake).sessions == (
-        SessionInfo(role="main", state="idle", doing=None, last_active=None, pid=None),
+        SessionInfo(role="main", state="idle", doing=None, last_active=None, pid=None,
+                    session_id="a"),
     )
 
 
@@ -856,3 +859,65 @@ def test_ms_master_never_in_sessions(fake):
     row = only_row(fake)
     assert [(s.role, s.pid) for s in row.sessions] == [("main", 500)]
     assert row.flags == ()
+
+
+# --- session identity ----------------------------------------------------------
+
+
+def test_si_tracked_session_carries_id_and_start(fake):
+    proj(fake, "demo_skill")
+    fake.workspaces = [ws("demo_skill", "W1", surf("S1"), surf("S2"))]
+    fake.sessions = [
+        sess("sess-a", "W1", fake.root / "demo_skill", surface="S1", started_at=1000.0),
+        sess("sess-b", "W1", fake.root / "demo_skill" / "docs", surface="S2"),
+    ]
+    info = only_row(fake).sessions[0]
+    assert (info.session_id, info.started_at) == ("sess-a", 1000.0)
+
+
+def test_si_single_session_row_keeps_id_and_start(fake):
+    proj(fake, "demo_skill")
+    fake.workspaces = [ws("demo_skill", "W1", surf("S1"))]
+    fake.sessions = [sess("sess-a", "W1", fake.root / "demo_skill", state=NEEDS_INPUT,
+                          surface="S1", started_at=1000.0)]
+    fake.sidebar = {"workspace:W1": {"claude_code": "Running"}}
+    (info,) = only_row(fake).sessions
+    assert (info.state, info.session_id, info.started_at) == ("running", "sess-a", 1000.0)
+
+
+def test_si_two_sessions_each_carry_their_own(fake):
+    proj(fake, "demo_skill")
+    fake.workspaces = [ws("demo_skill", "W1", surf("S1"), surf("S2"))]
+    fake.sessions = [
+        sess("sess-w1", "W1", worker_cwd(fake, "demo_skill", "w1"), surface="S1",
+             started_at=2000.0),
+        sess("sess-main", "W1", fake.root / "demo_skill", surface="S2", started_at=1000.0),
+    ]
+    assert [(s.role, s.session_id, s.started_at) for s in only_row(fake).sessions] == [
+        ("main", "sess-main", 1000.0), ("w1", "sess-w1", 2000.0),
+    ]
+
+
+def test_si_unknown_start_is_none(fake):
+    proj(fake, "demo_skill")
+    fake.workspaces = [ws("demo_skill", "W1", surf("S1"))]
+    fake.sessions = [sess("sess-a", "W1", fake.root / "demo_skill", surface="S1")]
+    (info,) = only_row(fake).sessions
+    assert (info.session_id, info.started_at) == ("sess-a", None)
+
+
+def test_si_old_constructor_defaults_both_to_none():
+    info = SessionInfo("main", "idle", "Job", NOW - 60, 500)
+    assert (info.session_id, info.started_at) == (None, None)
+
+
+def test_si_json_session_keys_unchanged():
+    info = SessionInfo(role="main", state="idle", doing="Job", last_active=NOW - 60, pid=500,
+                       session_id="sess-a", started_at=1000.0)
+    row = Row(project="demo_skill", state="idle", doing="Job", last_active=NOW - 60,
+              branch=None, dirty=0, handoff_at=None, flags=(), workspace_ref="workspace:W1",
+              description=None, sessions=(info, info))
+    out = json.loads(status_cli.to_json([row], [], set(), NOW))
+    for session in out["rows"][0]["sessions"]:
+        assert set(session) == {"role", "state", "doing", "last_active", "instructed",
+                                "name_prefix"}
