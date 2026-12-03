@@ -212,7 +212,7 @@ def test_a_dry_run_changes_nothing_and_runs_nothing(repo, home, backups, state_d
     lines, code = uninstall.uninstall(repo, home, "/bin/zsh", run, dry_run=True)
     assert lines == [
         WOULD_REMOVE,
-        Line("would", "would remove the PATH line from ~/.zshrc"),
+        Line("would", "remove the PATH line from ~/.zshrc"),
         *_backup_lines(BACKUP_NAMES),
         HOMEBREW,
         STATE,

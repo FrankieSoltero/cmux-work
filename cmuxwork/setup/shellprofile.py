@@ -60,7 +60,7 @@ def add_path_line(profile: Path, home: Path, *, dry_run: bool) -> Line:
     if _marker_indexes(_lines(content)):
         return Line("skipped", f"{where} already has the PATH line")
     if dry_run:
-        return Line("would", f"would add ~/.local/bin to PATH in {where}")
+        return Line("would", f"add ~/.local/bin to PATH in {where}")
     newline_first = b"\n" if content and not content.endswith(b"\n") else b""
     try:
         with open(profile, "ab") as file:
@@ -94,7 +94,7 @@ def remove_path_line(profile: Path, home: Path, *, dry_run: bool) -> Line:
     if any(i + 1 >= len(lines) or _bare(lines[i + 1]) != _EXPORT for i in markers):
         return Line("skipped", f"the PATH lines in {where} were changed by hand; left as they are")
     if dry_run:
-        return Line("would", f"would remove the PATH line from {where}")
+        return Line("would", f"remove the PATH line from {where}")
     dropped = set()
     for i in markers:
         dropped.update((i, i + 1))

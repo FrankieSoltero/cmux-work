@@ -125,7 +125,7 @@ def apply(path: Path, home: Path, cwd: str, run, *, cmux: Path, in_cmux: bool,
     new_bytes = edit.new_text.encode("utf-8")
     if edit.kind == "create":
         if dry_run:
-            return [Line("would", f"would create {where} with the palette entries")]
+            return [Line("would", f"create {where} with the palette entries")]
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             _create(target, new_bytes)
@@ -135,7 +135,7 @@ def apply(path: Path, home: Path, cwd: str, run, *, cmux: Path, in_cmux: bool,
         saved, mode = None, None
     else:
         if dry_run:
-            return [Line("would", f"would add the palette entries to {where}, after a backup")]
+            return [Line("would", f"add the palette entries to {where}, after a backup")]
         try:
             mode = stat.S_IMODE(target.stat().st_mode)
             saved = backup(path, now)

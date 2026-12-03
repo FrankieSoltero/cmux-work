@@ -531,6 +531,31 @@ def test_dry_run_asks_as_usual_and_changes_nothing(machine, home, tmp_path):
     assert result.code == 3   # git is still missing
 
 
+@pytest.mark.parametrize("cmux_json_exists", [False, True])
+def test_dry_run_install_never_says_would_twice(machine, home, cmux_json_exists):
+    machine.programs.pop("git")
+    if cmux_json_exists:
+        cmux_json = home / ".config" / "cmux" / "cmux.json"
+        cmux_json.parent.mkdir(parents=True)
+        cmux_json.write_text('{\n  "schemaVersion": 1\n}\n')
+    result = _main(machine, ["--dry-run", "--yes", "--install-missing", "--code-root", "~/Code",
+                             "--palette", "--fix-path"])
+    would_lines = [line for line in result.out.splitlines() if line.startswith("  would")]
+    # git, the commands, the folder, the code_root value, the PATH line, the palette.
+    assert len(would_lines) == 6
+    for line in result.out.splitlines():
+        assert line.count("would") <= 1, line
+
+
+def test_dry_run_uninstall_never_says_would_twice(machine, home):
+    (home / ".zshrc").write_text(f"\n{shellprofile.PATH_MARKER}\n{shellprofile.PATH_LINE}\n")
+    result = _main(machine, ["--uninstall", "--dry-run"], stdin=NoInput())
+    would_lines = [line for line in result.out.splitlines() if line.startswith("  would")]
+    assert len(would_lines) == 2   # the commands and the PATH line
+    for line in result.out.splitlines():
+        assert line.count("would") <= 1, line
+
+
 def test_dry_run_reaches_every_step(machine, steps):
     machine.programs.pop("git")
     _main(machine, ["--dry-run", *EVERY_YES])
