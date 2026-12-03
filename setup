@@ -22,7 +22,9 @@ needed() {
     exit 3
 }
 
-# True when $1 is a program that is Python 3.14 or newer.
+# True when $1 is a program that is Python 3.14 or newer. No `-P` here: an
+# older Python may not know it, and the check imports only the built-in `sys`,
+# which no file in the current folder can replace.
 python_ok() {
     [ -f "$1" ] && [ -x "$1" ] && "$1" -c "$VERSION_CHECK" >/dev/null 2>&1
 }
@@ -67,10 +69,14 @@ while [ -L "$script" ]; do
 done
 repo=$(cd -P -- "$(dirname -- "$script")" && pwd)
 
+# `-P` keeps the current folder off `sys.path`: with `-m` alone Python puts
+# it first, so a `cmuxwork` package or a `shutil.py` in the folder setup is
+# started from would run in place of the real code. The chosen Python is
+# 3.14 or newer, so it has `-P` (added in 3.11).
 start() {
     PYTHONPATH=$repo${PYTHONPATH:+:$PYTHONPATH}
     export PYTHONPATH
-    exec "$python" -m cmuxwork.setup "$@"
+    exec "$python" -P -m cmuxwork.setup "$@"
 }
 
 if find_python; then

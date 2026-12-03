@@ -14,9 +14,12 @@ import pty
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+from cmuxwork.setup.wizard import DRY_RUN_NOTICE
 
 REPO = Path(__file__).resolve().parent.parent
 SETUP = REPO / "setup"
@@ -163,7 +166,7 @@ def test_python_found_starts_module_with_arguments_unchanged(machine):
     assert r.returncode == 0, r.stderr
     started = _started(r)
     assert started["python"] == str(machine.bin / "python3.14")
-    assert started["args"] == ["-m", "cmuxwork.setup", "--code-root", "a folder with spaces", "--yes", ""]
+    assert started["args"] == ["-P", "-m", "cmuxwork.setup", "--code-root", "a folder with spaces", "--yes", ""]
     assert started["pythonpath"] == f"{REPO}:/somewhere/else"
     assert machine.brew_calls() == []
 
@@ -226,6 +229,25 @@ def test_symlink_from_another_folder_finds_the_repo(machine):
         assert _started(r)["pythonpath"] == str(REPO)
 
 
+def test_current_folder_cannot_shadow_the_wizard(machine):
+    # A folder holding a planted `cmuxwork` package and a planted standard
+    # library module: neither may be imported when setup is started from it.
+    # The candidate is the real Python running the tests; `--uninstall
+    # --dry-run` changes nothing and runs nothing.
+    marker = machine.base / "planted-code-ran"
+    planted = machine.base / "untrusted"
+    leave_marker = f"open({str(marker)!r}, 'a').write(__name__ + '\\n')\n"
+    for name in ("cmuxwork/__init__.py", "cmuxwork/setup/__init__.py",
+                 "cmuxwork/setup/__main__.py", "shutil.py"):
+        (planted / name).parent.mkdir(parents=True, exist_ok=True)
+        (planted / name).write_text(leave_marker)
+    machine.env["CMUX_WORK_SETUP_PYTHON_PATHS"] = sys.executable
+    r = machine.run("--uninstall", "--dry-run", cwd=planted)
+    assert not marker.exists(), marker.read_text()
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines()[0] == DRY_RUN_NOTICE
+
+
 # --- none found: installing with Homebrew -------------------------------------------
 
 
@@ -237,7 +259,7 @@ def test_install_flag_runs_brew_and_starts_module(machine, flags):
     assert "install python@3.14" in machine.brew_calls()
     started = _started(r)
     assert started["python"] == str(machine.prefix / "bin" / "python3.14")
-    assert started["args"] == ["-m", "cmuxwork.setup", *flags]
+    assert started["args"] == ["-P", "-m", "cmuxwork.setup", *flags]
 
 
 def test_install_that_finds_nothing_is_needed(machine):
@@ -254,7 +276,7 @@ def test_asked_yes_installs(machine, typed):
     r = machine.run_on_terminal("--code-root", "x", typed=typed)
     assert r.returncode == 0, r.stderr
     assert machine.brew_calls()[0] == "install python@3.14"
-    assert _started(r, after=QUESTION)["args"] == ["-m", "cmuxwork.setup", "--code-root", "x"]
+    assert _started(r, after=QUESTION)["args"] == ["-P", "-m", "cmuxwork.setup", "--code-root", "x"]
 
 
 @pytest.mark.parametrize("typed", ["n\n", "\n", "sure\n"])
