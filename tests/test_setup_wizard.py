@@ -598,6 +598,52 @@ def test_an_answered_prompt_gets_no_extra_line(machine):
     assert "]: \n" not in result.out
 
 
+# --- Ctrl-C -----------------------------------------------------------------------------------------
+
+
+class InterruptedInput:
+    """A terminal stdin where the user presses Ctrl-C at the first question."""
+
+    def isatty(self):
+        return True
+
+    def readline(self, *args):
+        raise KeyboardInterrupt
+
+
+def _interrupted_main(machine, argv, **kwargs) -> Outcome:
+    """`_main`, failing the test (rather than stopping pytest) when the interrupt escapes."""
+    try:
+        return _main(machine, argv, **kwargs)
+    except KeyboardInterrupt:
+        pytest.fail("the KeyboardInterrupt escaped wizard.main")
+
+
+def _assert_interrupted(result: Outcome) -> None:
+    assert result.code == wizard.EXIT_INTERRUPTED == 130
+    assert result.err == "\nsetup: interrupted\n"
+    assert "Traceback" not in result.out + result.err
+    assert "Next:" not in result.out
+
+
+def test_ctrl_c_at_a_question_exits_130(machine):
+    result = _interrupted_main(machine, [], stdin=InterruptedInput())
+    _assert_interrupted(result)
+    assert "Code folder [" in result.out
+    assert machine.events == []
+
+
+def test_ctrl_c_inside_a_step_exits_130(machine, monkeypatch):
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(commands, "install_commands", interrupted)
+    result = _interrupted_main(machine, ["--yes", "--code-root", "~/Code"])
+    _assert_interrupted(result)
+    # The run stopped there: the code folder step never ran.
+    assert not (Path.home() / "Code").exists()
+
+
 def test_python_m_cmuxwork_setup_runs_main():
     completed = subprocess.run(
         [sys.executable, "-m", "cmuxwork.setup", "--uninstall", "--dry-run"],

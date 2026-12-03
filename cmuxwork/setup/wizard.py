@@ -25,6 +25,9 @@ from cmuxwork.setup.prompts import format_line, use_colour
 
 DRY_RUN_NOTICE = "dry run: nothing will be changed"
 ROOT_ERROR = "setup: do not run setup as root"
+INTERRUPTED = "setup: interrupted"
+# The exit code a shell gives a program stopped by Ctrl-C (128 + SIGINT).
+EXIT_INTERRUPTED = 130
 
 NEXT_HEADING = "Next:"
 NEXT_FAILED = "a step failed; ./setup --uninstall removes what was installed"
@@ -76,55 +79,62 @@ def main(argv: list[str] | None = None, *, run=common.run_command, env=None, std
     if euid == 0:
         stderr.write(ROOT_ERROR + "\n")
         return EXIT_FAIL
+    # Ctrl-C at a question or in a step ends the run with a plain message,
+    # not a traceback, and the exit code a shell gives an interrupted program.
     try:
-        options = parse_args(argv)
-    except ValueError as exc:
-        stderr.write(f"setup: {clean(str(exc))}\n{USAGE}\n")
-        return EXIT_USAGE
+        try:
+            options = parse_args(argv)
+        except ValueError as exc:
+            stderr.write(f"setup: {clean(str(exc))}\n{USAGE}\n")
+            return EXIT_USAGE
 
-    out = _Printer(stdout, use_colour(stdout, env))
-    if options.dry_run:
-        out.text(DRY_RUN_NOTICE)
-    if options.uninstall:
-        lines, code = uninstall.uninstall(repo, home, env.get("SHELL", ""), run,
-                                          dry_run=options.dry_run)
-        out.lines(lines)
-        return code
+        out = _Printer(stdout, use_colour(stdout, env))
+        if options.dry_run:
+            out.text(DRY_RUN_NOTICE)
+        if options.uninstall:
+            lines, code = uninstall.uninstall(repo, home, env.get("SHELL", ""), run,
+                                              dry_run=options.dry_run)
+            out.lines(lines)
+            return code
 
-    cmux = config.cmux_bin()
-    found = requirements.check_all(run, platform=platform, which=which, cmux=cmux)
-    out.lines([requirements.as_line(requirement) for requirement in found])
-    if _missing(found, _MACOS):
-        return EXIT_MISSING
+        cmux = config.cmux_bin()
+        found = requirements.check_all(run, platform=platform, which=which, cmux=cmux)
+        out.lines([requirements.as_line(requirement) for requirement in found])
+        if _missing(found, _MACOS):
+            return EXIT_MISSING
 
-    shell = env.get("SHELL", "")
-    facts = answers.Facts(
-        home=home,
-        current_code_root=coderoot.current_code_root(home),
-        git_missing=_missing(found, _GIT),
-        path_has_bin=shellprofile.path_has_bin(home, env.get("PATH", "")),
-        profile=shellprofile.profile_for(shell, home),
-        in_cmux=bool(env.get("CMUX_WORKSPACE_ID")),
-        home_ready=not any(_missing(found, name) for name in _HOME_NEEDS),
-        interactive=_is_terminal(stdin),
-    )
-    try:
-        chosen = answers.collect(options, facts, _AnswerReader(stdin, stdout), stdout)
-    except answers.Stop as stop:
+        shell = env.get("SHELL", "")
+        facts = answers.Facts(
+            home=home,
+            current_code_root=coderoot.current_code_root(home),
+            git_missing=_missing(found, _GIT),
+            path_has_bin=shellprofile.path_has_bin(home, env.get("PATH", "")),
+            profile=shellprofile.profile_for(shell, home),
+            in_cmux=bool(env.get("CMUX_WORKSPACE_ID")),
+            home_ready=not any(_missing(found, name) for name in _HOME_NEEDS),
+            interactive=_is_terminal(stdin),
+        )
+        try:
+            chosen = answers.collect(options, facts, _AnswerReader(stdin, stdout), stdout)
+        except answers.Stop as stop:
+            stdout.flush()
+            stderr.write(f"setup: {clean(stop.message)}\n")
+            return stop.code
+
+        steps = _Steps(chosen, facts, found, run=run, which=which, platform=platform, home=home,
+                       repo=repo, python=python, cmux=cmux, now=now, dry_run=options.dry_run)
+        failed = steps.run_all(out)
+        missing = any(requirement.status == "missing" for requirement in steps.found)
+        out.text(NEXT_HEADING)
+        for text in _next_lines(failed=failed, missing=missing, path_added=steps.path_added):
+            out.text(f"  {text}")
+        if failed:
+            return EXIT_FAIL
+        return EXIT_MISSING if missing else EXIT_OK
+    except KeyboardInterrupt:
         stdout.flush()
-        stderr.write(f"setup: {clean(stop.message)}\n")
-        return stop.code
-
-    steps = _Steps(chosen, facts, found, run=run, which=which, platform=platform, home=home,
-                   repo=repo, python=python, cmux=cmux, now=now, dry_run=options.dry_run)
-    failed = steps.run_all(out)
-    missing = any(requirement.status == "missing" for requirement in steps.found)
-    out.text(NEXT_HEADING)
-    for text in _next_lines(failed=failed, missing=missing, path_added=steps.path_added):
-        out.text(f"  {text}")
-    if failed:
-        return EXIT_FAIL
-    return EXIT_MISSING if missing else EXIT_OK
+        stderr.write("\n" + INTERRUPTED + "\n")
+        return EXIT_INTERRUPTED
 
 
 class _Steps:
