@@ -184,13 +184,16 @@ def _manual(where: str, reason: str, cwd: str) -> list[Line]:
 
 
 def _create(path: Path, data: bytes) -> None:
-    """Write `data` as the new file `path`, which must not exist yet; a file cut short is removed."""
+    """Write `data` as the new file `path`, which must not exist yet.
+
+    A file cut short, by an error or by an interrupt such as Ctrl-C, is removed.
+    """
     with open(path, "xb") as file:
         try:
             file.write(data)
             file.flush()
             os.fsync(file.fileno())
-        except OSError:
+        except BaseException:
             path.unlink(missing_ok=True)
             raise
 
@@ -200,7 +203,7 @@ def _replace(path: Path, data: bytes, mode: int) -> None:
 
     The bytes go to a temporary file in the same folder, which then takes
     `path`'s place with `os.replace`; until then `path` is untouched, and a
-    failure removes the temporary file.
+    failure or an interrupt such as Ctrl-C removes the temporary file.
     """
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
@@ -210,7 +213,7 @@ def _replace(path: Path, data: bytes, mode: int) -> None:
             os.fchmod(file.fileno(), mode)
             os.fsync(file.fileno())
         os.replace(temp, path)
-    except OSError:
+    except BaseException:
         Path(temp).unlink(missing_ok=True)
         raise
 

@@ -431,6 +431,36 @@ def test_apply_read_only_folder_create_is_failed(cmux_json, home, read_only):
     assert run.calls == []
 
 
+# --- apply: interrupted part way ------------------------------------------------
+
+
+def _interrupt(*args):
+    raise KeyboardInterrupt
+
+
+def test_apply_create_interrupted_leaves_no_file(cmux_json, home, monkeypatch):
+    # The new bytes are written; Ctrl-C lands before they reach the disk.
+    monkeypatch.setattr(cmuxfile.os, "fsync", _interrupt)
+    run = FakeRun()
+    with pytest.raises(KeyboardInterrupt):
+        _apply(cmux_json, home, run)
+    assert not cmux_json.exists()
+    assert list(cmux_json.parent.iterdir()) == []
+    assert run.calls == []
+
+
+def test_apply_insert_interrupted_leaves_no_temporary_file(existing, home, monkeypatch):
+    monkeypatch.setattr(cmuxfile.os, "fsync", _interrupt)
+    run = FakeRun()
+    with pytest.raises(KeyboardInterrupt):
+        _apply(existing, home, run)
+    assert existing.read_text(encoding="utf-8") == ORIGINAL
+    # Only the file and its backup: the temporary file is gone.
+    names = sorted(path.name for path in existing.parent.iterdir())
+    assert names == ["cmux.json", f"cmux.json.bak-cmux-work-{_stamp()}"]
+    assert run.calls == []
+
+
 def test_apply_cleans_the_shown_path(home):
     folder = home / "odd\x1b[31mname"
     path = folder / "cmux.json"
