@@ -321,6 +321,55 @@ def test_git_is_installed_first_then_checked_again(machine, found_after, expecte
     assert wizard.NEXT_RUN in result.next
 
 
+class FlushRecorder(io.StringIO):
+    """A stdout that remembers what had been flushed."""
+
+    flushed = ""
+
+    def flush(self):
+        super().flush()
+        self.flushed = self.getvalue()
+
+
+def _record_output_at_brew(machine, stdout) -> list[str]:
+    """What `stdout` had flushed when `brew install git` was started, once per start."""
+    seen = []
+    real_run = machine.run
+
+    def run(argv, **kwargs):
+        if _key([str(arg) for arg in argv]) == "brew install git":
+            seen.append(stdout.flushed)
+        return real_run(argv, **kwargs)
+
+    machine.run = run
+    return seen
+
+
+def test_git_install_says_so_before_it_starts(machine):
+    assert wizard.GIT_INSTALLING == "installing git with Homebrew; this can take a few minutes"
+    machine.programs.pop("git")
+    stdout = FlushRecorder()
+    seen = _record_output_at_brew(machine, stdout)
+    result = _main(machine, ["--yes", "--install-missing"], stdout=stdout)
+    assert len(seen) == 1
+    assert seen[0].endswith("\n" + wizard.GIT_INSTALLING + "\n")
+    assert result.out.splitlines().count(wizard.GIT_INSTALLING) == 1
+
+
+@pytest.mark.parametrize("argv, brew", [
+    (["--yes", "--install-missing", "--dry-run"], True),
+    (["--yes", "--install-missing"], False),
+    (["--yes"], True),
+], ids=["dry-run", "no-homebrew", "git-not-installed"])
+def test_git_install_notice_only_for_a_real_install(machine, argv, brew):
+    machine.programs.pop("git")
+    if not brew:
+        machine.programs.pop("brew")
+    result = _main(machine, argv)
+    assert wizard.GIT_INSTALLING not in result.out
+    assert "brew install git" not in machine.events
+
+
 def test_git_install_in_a_dry_run_leaves_git_missing(machine):
     machine.programs.pop("git")
     result = _main(machine, ["--yes", "--install-missing", "--dry-run"])

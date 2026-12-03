@@ -36,6 +36,9 @@ NEXT_NEW_TERMINAL = "open a new terminal so cmux-work is on your PATH"
 NEXT_RUN = "open a cmux terminal and run: cmux-work"
 NEXT_UNDO = "to undo: ./setup --uninstall"
 
+# Printed before the Homebrew install of git, which can run for many minutes
+# with nothing else on the screen.
+GIT_INSTALLING = "installing git with Homebrew; this can take a few minutes"
 FOLDER_MISSING = "{folder} does not exist yet"
 PATH_ALREADY_SET = "~/.local/bin is already on your PATH"
 PATH_BY_HAND = "add this line to your shell profile: {line}"
@@ -159,9 +162,12 @@ class _Steps:
         self.home, self.repo, self.python, self.cmux = home, repo, python, cmux
         self.now, self.dry_run = now, dry_run
         self.path_added = False
+        # Set by `run_all`, for a step that must say something before it ends.
+        self._out: "_Printer | None" = None
 
     def run_all(self, out: "_Printer") -> bool:
         """Run and print each step in order; stop after the first `failed` line. True if one failed."""
+        self._out = out
         for step in (self._git, self._commands, self._code_folder, self._path_line,
                      self._palette, self._home):
             lines = step()
@@ -173,6 +179,10 @@ class _Steps:
     def _git(self) -> list[Line]:
         if not self.chosen.install_git:
             return []
+        # Only when the install will really start: without Homebrew,
+        # `install_git` fails at once and installs nothing.
+        if not self.dry_run and self.which("brew"):
+            self._out.text(GIT_INSTALLING)
         line = requirements.install_git(self.run, self.which, dry_run=self.dry_run)
         if line.status != "failed":
             # Look again: Homebrew's git may be somewhere PATH does not reach.
