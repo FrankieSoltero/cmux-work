@@ -646,6 +646,16 @@ def test_started_at_not_finite_is_none(write_store, tmp_path, started_at):
     assert loaded["sess-x"].started_at is None
 
 
+def test_started_at_too_large_for_a_float_is_none(write_store, tmp_path):
+    # Python's json reads a long run of digits as an int that no float can
+    # hold; the start time is unknown and the session is still listed.
+    entry = _store_entry("sess-x", cwd="/synthetic/code/scratch")
+    entry["startedAt"] = 10 ** 400
+    loaded = write_store(entry)
+    assert '"startedAt": 1' + "0" * 400 + "," in (tmp_path / "claude-hook-sessions.json").read_text()
+    assert loaded["sess-x"].started_at is None
+
+
 def test_session_started_at_defaults_to_none():
     # Constructors written before the start time existed keep working.
     session = sessions.Session("sess-x", "WS-0101", None, Path("/synthetic/code/scratch"), None, "idle", 0.0)

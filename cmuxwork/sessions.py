@@ -222,12 +222,17 @@ def _as_float(value: object) -> float:
 def _started_at(value: object) -> float | None:
     """A store `startedAt` as epoch seconds, or None when it is not a positive finite number.
 
-    Python's json reads `Infinity` and `NaN` as floats; neither is a time.
+    Python's json reads `Infinity` and `NaN` as floats; neither is a time. It
+    also reads a long run of digits as an int too large for any float, which
+    is not a time either and must not stop the session from being listed.
     """
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        if value > 0 and math.isfinite(value):
-            return float(value)
-    return None
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        seconds = float(value)
+    except OverflowError:
+        return None
+    return seconds if seconds > 0 and math.isfinite(seconds) else None
 
 
 def _parse_time(text: object) -> float | None:
