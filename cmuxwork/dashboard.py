@@ -13,6 +13,8 @@ EMPTY = "No projects open."
 
 _BOLD = "\x1b[1m"
 _DIM = "\x1b[90m"
+# Bright red: the flags in Needs you.
+_RED = "\x1b[91m"
 _TITLE = "work-status"
 _REFRESH = "updated {clock} · refreshes every {seconds} s"
 _INDENT = " "
@@ -51,6 +53,35 @@ _COLOURS = {
     board.NO_SESSION: _DIM,
 }
 
+# Needs you: a glyph, the name, the reason and its detail.
+_NEEDS_TITLE = "NEEDS YOU"
+_NOTHING = "Nothing needs you."
+_WAITING_GLYPH = "▲"
+_FLAG_GLYPH = "!"
+_NAME_WIDTH = 16
+_REASON_WIDTH = 20
+_WAITING = "waiting"
+_STALE = "stale"
+_STUCK_PREFIX = "stuck shell "
+_STUCK_REASON = "stuck shell"
+_STUCK_DETAIL = "a command running for "
+# Flags whose reason is the flag itself, with their fixed detail.
+_FLAG_DETAILS = {
+    "handoff incomplete": "the last stop did not finish its handoff",
+    "untracked": "a Claude session running outside cmux",
+}
+
+# Sessions: the headings and the column widths. Doing takes what the pane
+# leaves after `_DOING_MARGIN` columns, never under `_DOING_MIN`.
+_SESSIONS_TITLE = "SESSIONS"
+_SESSION_HEADINGS = ("STATE", "DOING", "ACTIVE")
+_LEAD_WIDTH = 18
+_STATE_WIDTH = 13
+_ROLE_WIDTH = 14
+_FURTHER = "  └ "
+_DOING_MIN = 12
+_DOING_MARGIN = 45
+
 
 def _width(width: int | None) -> int:
     """The width the screen is drawn at: DEFAULT_WIDTH when unknown, never under MIN_WIDTH."""
@@ -65,6 +96,15 @@ def lane_cells(width: int | None) -> int:
 def _paint(text: str, colour: str, color: bool) -> str:
     """`text` wrapped in `colour` and its reset when colour is on, else `text` as is."""
     return f"{colour}{text}{status_cli._RESET}" if color else text
+
+
+def _cell(text: str, size: int, colour: str | None = None, color: bool = False) -> str:
+    """`text` padded to `size` columns, the padding outside any colour so columns line up.
+
+    `text` must already be cleaned and shortened: padding counts its characters.
+    """
+    shown = _paint(text, colour, color) if colour else text
+    return shown + " " * (size - len(text))
 
 
 def _plural(count: int, word: str) -> str:
@@ -140,6 +180,118 @@ def _state_bar(rows: list[board.Row], parked: list[board.ParkedRow], color: bool
     return lines
 
 
+def _waited(last_active: float | None, now: float) -> str:
+    """How long a session has waited: `waiting N min`, `N h` or `N d` (floored), or under a minute."""
+    if last_active is None:
+        return _WAITING
+    total = max(0, int(now - last_active))
+    if total < 60:
+        return f"{_WAITING} <1 min"
+    if total < 3600:
+        return f"{_WAITING} {total // 60} min"
+    if total < 86400:
+        return f"{_WAITING} {total // 3600} h"
+    return f"{_WAITING} {total // 86400} d"
+
+
+def _flag_reason(flag: str, row: board.Row, now: float) -> tuple[str, str] | None:
+    """(reason, detail) for a cleaned flag Needs you lists, or None for any other flag."""
+    if flag == _STALE:
+        if row.last_active is None:
+            return _STALE, "idle"
+        return _STALE, f"idle {board.format_duration(now - row.last_active)}"
+    if flag.startswith(_STUCK_PREFIX):
+        return _STUCK_REASON, _STUCK_DETAIL + flag[len(_STUCK_PREFIX):]
+    if flag in _FLAG_DETAILS:
+        return flag, _FLAG_DETAILS[flag]
+    return None
+
+
+def _need_line(glyph: str, colour: str, name: str, reason: str, detail: str,
+               detail_colour: str | None, color: bool) -> str:
+    """One Needs-you line: the glyph, the name in 16 columns, the reason in 20, the detail."""
+    name = status_cli._shorten(name, _NAME_WIDTH)
+    shown_detail = _paint(detail, detail_colour, color) if detail_colour else detail
+    return (_INDENT + _paint(glyph, colour, color) + " " + _cell(name, _NAME_WIDTH)
+            + _cell(reason, _REASON_WIDTH, colour, color) + shown_detail).rstrip(" ")
+
+
+def _needs_you(rows: list[board.Row], now: float, color: bool) -> list[str]:
+    """Every session waiting for the user, then every row flagged for attention.
+
+    A session other than the row's first is named `project role`. Each flag
+    is cleaned before it is read, so its text can only reach the screen clean.
+    """
+    lines = [_INDENT + _paint(_NEEDS_TITLE, _BOLD, color)]
+    for row in rows:
+        project = status_cli._clean(row.project)
+        for index, info in enumerate(row.sessions):
+            if info.state != board.NEEDS_INPUT:
+                continue
+            name = project
+            if index and info.role is not None:
+                name = f"{project} {status_cli._clean(info.role)}"
+            doing = status_cli.NONE_CELL if info.doing is None else status_cli._clean(info.doing)
+            lines.append(_need_line(_WAITING_GLYPH, status_cli._YELLOW, name,
+                                    _waited(info.last_active, now), doing, None, color))
+    for row in rows:
+        project = status_cli._clean(row.project)
+        for flag in row.flags:
+            found = _flag_reason(status_cli._clean(flag), row, now)
+            if found is not None:
+                reason, detail = found
+                lines.append(_need_line(_FLAG_GLYPH, _RED, project, reason, detail, _DIM, color))
+    if len(lines) == 1:
+        lines.append(_INDENT + _paint(_NOTHING, _DIM, color))
+    return lines
+
+
+def _session_columns(state: str, doing: str | None, last_active: float | None, now: float,
+                     color: bool, doing_width: int) -> str:
+    """The state label, doing and last-active columns for one session (or session-less row)."""
+    label = status_cli.STATE_LABELS.get(state, status_cli._clean(state))
+    text = (status_cli.NONE_CELL if doing is None
+            else status_cli._shorten(status_cli._clean(doing), doing_width))
+    if state == board.RUNNING:
+        active = "now"
+    elif last_active is None:
+        active = status_cli.NONE_CELL
+    else:
+        active = status_cli.format_age(now - last_active)
+    active_colour = None if state in (board.RUNNING, board.NEEDS_INPUT) else _DIM
+    shown_active = _paint(active, active_colour, color) if active_colour else active
+    return (_cell(label, _STATE_WIDTH, _COLOURS.get(state, _DIM), color)
+            + _cell(text, doing_width) + shown_active)
+
+
+def _sessions(rows: list[board.Row], now: float, color: bool, width: int) -> list[str]:
+    """Every open project with its first session's state, then one line per further session.
+
+    A row without sessions (no session, outside cmux) shows its own state,
+    doing and last activity.
+    """
+    doing_width = max(_DOING_MIN, width - _DOING_MARGIN)
+    state, doing, active = _SESSION_HEADINGS
+    lines = [_INDENT + _cell(_SESSIONS_TITLE, _LEAD_WIDTH, _BOLD, color)
+             + _cell(state, _STATE_WIDTH, _DIM, color) + _cell(doing, doing_width, _DIM, color)
+             + _paint(active, _DIM, color)]
+    for row in rows:
+        lead = row.sessions[0] if row.sessions else row
+        project = status_cli._shorten(status_cli._clean(row.project), _NAME_WIDTH)
+        glyph = _GLYPHS.get(lead.state, " ")
+        lines.append((_INDENT + _paint(glyph, _COLOURS.get(lead.state, _DIM), color) + " "
+                      + _cell(project, _NAME_WIDTH)
+                      + _session_columns(lead.state, lead.doing, lead.last_active, now, color,
+                                         doing_width)).rstrip(" "))
+        for info in row.sessions[1:]:
+            role = (status_cli.NONE_CELL if info.role is None
+                    else status_cli._shorten(status_cli._clean(info.role), _ROLE_WIDTH))
+            lines.append((_INDENT + _FURTHER + _cell(role, _ROLE_WIDTH)
+                          + _session_columns(info.state, info.doing, info.last_active, now,
+                                             color, doing_width)).rstrip(" "))
+    return lines
+
+
 def render(rows: list[board.Row], parked: list[board.ParkedRow],
            activity: history.Activity | None, now: float, *, color: bool,
            width: int | None, height: int | None) -> str:
@@ -155,6 +307,8 @@ def render(rows: list[board.Row], parked: list[board.ParkedRow],
         panels.append([_INDENT + EMPTY])
     else:
         panels.append(_state_bar(rows, parked, color, w))
+        panels.append(_needs_you(rows, now, color))
+        panels.append(_sessions(rows, now, color, w))
     lines = []
     for panel in panels:
         if lines:

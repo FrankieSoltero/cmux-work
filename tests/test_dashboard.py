@@ -87,6 +87,29 @@ def runs(line: str) -> list[tuple[str, int]]:
     return [(segment[0], len(segment)) for segment in plain.split(" ")]
 
 
+def panel(text: str, title: str) -> list[str]:
+    """The lines of the panel whose first line starts with ` <title>`, up to the next blank line."""
+    lines = lines_of(text)
+    start = next(i for i, line in enumerate(lines) if line.startswith(" " + title))
+    end = lines.index("", start) if "" in lines[start:] else len(lines)
+    return lines[start:end]
+
+
+def need(glyph: str, name: str, reason: str, detail: str) -> str:
+    """A Needs-you line with colour off: glyph, name in 16 columns, reason in 20, detail."""
+    return f" {glyph} {name:<16}{reason:<20}{detail}".rstrip()
+
+
+def sess(glyph: str, name: str, label: str, doing: str, active: str, doing_width: int) -> str:
+    """A Sessions project line with colour off."""
+    return f" {glyph} {name:<16}{label:<13}{doing:<{doing_width}}{active}".rstrip()
+
+
+def further(role: str, label: str, doing: str, active: str, doing_width: int) -> str:
+    """A Sessions line for a project's further session, with colour off."""
+    return f"   └ {role:<14}{label:<13}{doing:<{doing_width}}{active}".rstrip()
+
+
 # --- Result shape and width ---------------------------------------------------
 
 
@@ -96,7 +119,9 @@ def test_result_shape():
         lines = lines_of(text)
         for line in lines:
             if line:
-                assert line.startswith(" ") and not line.startswith("  ")
+                # One space of indent; only a further session's `└` line is indented deeper.
+                assert line.startswith(" ")
+                assert not line.startswith("  ") or line.startswith("   └ ")
                 assert line == line.rstrip()
         # Panels are separated by exactly one blank line.
         assert all(not (a == "" and b == "") for a, b in zip(lines, lines[1:]))
@@ -200,12 +225,13 @@ def test_bar_glyphs_with_colour():
 
 def test_no_sessions_draws_no_bar():
     lines = lines_of(draw([row("a", state="no_session"), row("b", state="no_session")], []))
-    assert lines[2:] == [" 0 sessions in 2 projects", " – 2 no session"]
+    # The state bar panel is these two lines; the next panel follows a blank line.
+    assert lines[2:5] == [" 0 sessions in 2 projects", " – 2 no session", ""]
 
 
 def test_counts_line_leaves_out_zero_items():
     lines = lines_of(draw([], [parked_row("x"), parked_row("y")]))
-    assert lines[2:] == [" 0 sessions in 0 projects", " ◌ 2 parked"]
+    assert lines[2:5] == [" 0 sessions in 0 projects", " ◌ 2 parked", ""]
 
 
 def test_fixture_reference_lines():
@@ -261,3 +287,207 @@ def test_hostile_project_name_changes_nothing():
                    [parked_row("bad\x1b[31m\nname")])
     assert len(lines_of(hostile)) == len(lines_of(clean))
     assert "\x1b" not in hostile
+    # The name is printed, cleaned, in the Sessions panel, with the columns in place.
+    clean_line = panel(clean, "SESSIONS")[1]
+    hostile_line = panel(hostile, "SESSIONS")[1]
+    assert hostile_line.startswith(" ○ evil?[31m?name  idle ")
+    assert len(hostile_line) == len(clean_line)
+    coloured = draw([row("evil\x1b[31m\nname", sessions=(info(),))],
+                    [parked_row("bad\x1b[31m\nname")], color=True)
+    assert "\x1b[31m" not in coloured
+
+
+# --- Needs you ------------------------------------------------------------------
+
+
+def test_needs_you_waiting_lines():
+    rows = [
+        row("a", state="needs_input",
+            sessions=(info(state="needs_input", doing="Approve", last_active=NOW - 30),)),
+        row("b", state="running",
+            sessions=(info("main", "running"),
+                      info("w1", "needs_input", None, NOW - 7200),
+                      info("w2", "needs_input", "y", NOW - 59 * 60 - 59),
+                      info(None, "needs_input", "x", None))),
+        row("c", state="needs_input",
+            sessions=(info(state="needs_input", last_active=NOW - 3 * 86400 - 5),)),
+        row("d", state="idle", sessions=(info(state="idle", doing="quiet"),)),
+    ]
+    assert panel(draw(rows, [], width=None), "NEEDS YOU") == [
+        " NEEDS YOU",
+        need("▲", "a", "waiting <1 min", "Approve"),
+        need("▲", "b w1", "waiting 2 h", "—"),
+        need("▲", "b w2", "waiting 59 min", "y"),
+        need("▲", "b", "waiting", "x"),
+        need("▲", "c", "waiting 3 d", "—"),
+    ]
+
+
+def test_needs_you_flags_follow_waiting_lines():
+    rows = [
+        row("s", state="idle", last_active=NOW - 4 * 86400 - 7200 - 60,
+            flags=("stale", "+1 worker", "stuck shell 1d 2h"), sessions=(info(),)),
+        row("n", state="idle", last_active=None, flags=("stale",)),
+        row("h", flags=("handoff incomplete", "+2 tabs")),
+        row("u", state="outside_cmux", flags=("untracked",)),
+        row("w", state="needs_input",
+            sessions=(info(state="needs_input", doing="Go", last_active=NOW - 240),)),
+    ]
+    assert panel(draw(rows, [], width=None), "NEEDS YOU") == [
+        " NEEDS YOU",
+        need("▲", "w", "waiting 4 min", "Go"),
+        need("!", "s", "stale", "idle 4d 2h"),
+        need("!", "s", "stuck shell", "a command running for 1d 2h"),
+        need("!", "n", "stale", "idle"),
+        need("!", "h", "handoff incomplete", "the last stop did not finish its handoff"),
+        need("!", "u", "untracked", "a Claude session running outside cmux"),
+    ]
+
+
+def test_needs_you_empty():
+    text = draw([row("a", sessions=(info(),), flags=("+1 worker",))], [])
+    assert panel(text, "NEEDS YOU") == [" NEEDS YOU", " Nothing needs you."]
+    # Parked projects alone still get both panels.
+    text = draw([], [parked_row("x")])
+    assert panel(text, "NEEDS YOU") == [" NEEDS YOU", " Nothing needs you."]
+    assert panel(text, "SESSIONS") == [" SESSIONS          STATE        DOING" + " " * 31 + "ACTIVE"]
+
+
+# --- Sessions -------------------------------------------------------------------
+
+
+def test_sessions_heading_follows_the_width():
+    rows = [row("a", sessions=(info(),))]
+    for width, doing_width in ((81, 36), (None, 55), (57, 12), (58, 13)):
+        heading = panel(draw(rows, [], width=width), "SESSIONS")[0]
+        assert heading == f" {'SESSIONS':<18}{'STATE':<13}{'DOING':<{doing_width}}ACTIVE"
+
+
+def test_sessions_project_lines():
+    rows = [
+        row("r", state="running", doing="row doing", last_active=NOW - 5,
+            sessions=(info(state="running", doing="sess doing", last_active=NOW - 500),)),
+        row("q", state="needs_input", last_active=NOW - 60,
+            sessions=(info(state="needs_input", doing=None, last_active=NOW - 7200),)),
+        row("i", state="idle", sessions=(info(state="idle", doing="x", last_active=None),)),
+        row("n", state="no_session", doing=None, last_active=None),
+        row("o", state="outside_cmux", doing="own", last_active=NOW - 90000),
+    ]
+    assert panel(draw(rows, [], width=None), "SESSIONS")[1:] == [
+        sess("●", "r", "running", "sess doing", "now", 55),
+        sess("▲", "q", "needs input", "—", "2 h ago", 55),
+        sess("○", "i", "idle", "x", "—", 55),
+        sess("–", "n", "no session", "—", "—", 55),
+        sess("◇", "o", "outside cmux", "own", "1 d ago", 55),
+    ]
+
+
+def test_sessions_further_sessions():
+    rows = [row("orbit", state="running",
+                sessions=(info("main", "running", "lead", NOW - 5),
+                          info("w1", "idle", "tests", NOW - 600),
+                          info("tab2", "needs_input", None, NOW - 60),
+                          info(None, "running", "z", None)))]
+    assert panel(draw(rows, [], width=81), "SESSIONS")[1:] == [
+        sess("●", "orbit", "running", "lead", "now", 36),
+        further("w1", "idle", "tests", "10 min ago", 36),
+        further("tab2", "needs input", "—", "1 min ago", 36),
+        further("—", "running", "z", "now", 36),
+    ]
+
+
+def test_sessions_doing_is_shortened_to_its_column():
+    rows = [row("a", sessions=(info(doing="x" * 40, last_active=None),)),
+            row("b", sessions=(info(doing="y" * 36, last_active=None),))]
+    lines = panel(draw(rows, [], width=81), "SESSIONS")
+    assert lines[1] == sess("○", "a", "idle", "x" * 35 + "…", "—", 36)
+    assert lines[2] == sess("○", "b", "idle", "y" * 36, "—", 36)
+
+
+def test_long_project_name_is_shortened_in_both_panels():
+    rows = [row("a-very-long-project-name", state="needs_input",
+                sessions=(info(state="needs_input", doing="d", last_active=NOW - 240),
+                          info("w1", "needs_input", "e", NOW - 240)))]
+    text = draw(rows, [], width=None)
+    assert panel(text, "NEEDS YOU")[1:] == [
+        need("▲", "a-very-long-pro…", "waiting 4 min", "d"),
+        need("▲", "a-very-long-pro…", "waiting 4 min", "e"),
+    ]
+    assert panel(text, "SESSIONS")[1] == sess("▲", "a-very-long-pro…", "needs input", "d",
+                                              "4 min ago", 55)
+
+
+def test_fixture_needs_you_and_sessions():
+    lines = lines_of(draw())
+    assert lines[5:] == [
+        "",
+        " NEEDS YOU",
+        " ▲ atlas-api       waiting 4 min       Script run confirmation",
+        " ! quartz          stale               idle 4d 0h",
+        "",
+        " SESSIONS          STATE        DOING                               ACTIVE",
+        " ▲ atlas-api       needs input  Script run confirmation             4 min ago",
+        " ● orbit           running      Fix memory visibility in API        now",
+        "   └ w1            running      Write API regression tests          now",
+        " ○ quartz          idle         Claude Code                         4 d ago",
+    ]
+
+
+def test_colour_on_needs_you_and_sessions():
+    red = "\x1b[91m"
+    text = draw(color=True, width=81)
+    needs = panel(text, f"{BOLD}NEEDS YOU")
+    assert needs == [
+        f" {BOLD}NEEDS YOU{_RESET}",
+        f" {_YELLOW}▲{_RESET} atlas-api       {_YELLOW}waiting 4 min{_RESET}       "
+        "Script run confirmation",
+        f" {red}!{_RESET} quartz          {red}stale{_RESET}               "
+        f"{DIM}idle 4d 0h{_RESET}",
+    ]
+    sessions = panel(text, f"{BOLD}SESSIONS")
+    assert sessions == [
+        f" {BOLD}SESSIONS{_RESET}          {DIM}STATE{_RESET}        {DIM}DOING{_RESET}"
+        + " " * 31 + f"{DIM}ACTIVE{_RESET}",
+        f" {_YELLOW}▲{_RESET} atlas-api       {_YELLOW}needs input{_RESET}  "
+        "Script run confirmation             4 min ago",
+        f" {_BLUE}●{_RESET} orbit           {_BLUE}running{_RESET}      "
+        "Fix memory visibility in API        now",
+        f"   └ w1            {_BLUE}running{_RESET}      Write API regression tests          now",
+        f" {DIM}○{_RESET} quartz          {DIM}idle{_RESET}         Claude Code"
+        f"                         {DIM}4 d ago{_RESET}",
+    ]
+    nothing = draw([row("a", sessions=(info(),))], [], color=True)
+    assert panel(nothing, f"{BOLD}NEEDS YOU")[1] == f" {DIM}Nothing needs you.{_RESET}"
+    # Colour on or off, the columns of both panels line up the same (the state
+    # bar's glyphs differ by design, so only the panels after it are compared).
+    rows = fixture_rows() + [row("o", state="outside_cmux"), row("n", state="no_session")]
+    for width in (81, None):
+        coloured = re.sub(r"\x1b\[[0-9;]*m", "", draw(rows, color=True, width=width))
+        plain = draw(rows, width=width)
+        assert coloured[coloured.index(" NEEDS YOU"):] == plain[plain.index(" NEEDS YOU"):]
+
+
+def test_hostile_text_is_cleaned():
+    def board_with(doing: str, role: str, flag: str) -> list[Row]:
+        return [row("p", state="needs_input", flags=(f"stuck shell {flag}",),
+                    sessions=(info("main", "needs_input", doing, NOW - 240),
+                              info(role, "needs_input", "ok", NOW - 240)))]
+
+    clean = draw(board_with("do it now", "w1", "1d 2h"), [])
+    hostile = draw(board_with("do\x1b[2J\nit\r\tnow", "w\x1b\n1", "1d\x1b[31m\n2h"), [])
+    assert len(lines_of(hostile)) == len(lines_of(clean))
+    assert "\x1b" not in hostile
+    assert panel(hostile, "NEEDS YOU")[1:] == [
+        need("▲", "p", "waiting 4 min", "do?[2J?it??now"),
+        need("▲", "p w??1", "waiting 4 min", "ok"),
+        need("!", "p", "stuck shell", "a command running for 1d?[31m?2h"),
+    ]
+    sessions = panel(hostile, "SESSIONS")
+    assert sessions[1] == sess("▲", "p", "needs input", "do?[2J?it??now", "4 min ago", 36)
+    assert sessions[2] == further("w??1", "needs input", "ok", "4 min ago", 36)
+    # With colour on, every escape in the output is one of the dashboard's own colours.
+    coloured = draw(board_with("do\x1b[2J\nit\r\tnow", "w\x1b\n1", "1d\x1b[31m\n2h"), [],
+                    color=True)
+    ours = {BOLD, DIM, _BLUE, _YELLOW, _RESET, "\x1b[91m"}
+    assert coloured.count("\x1b") == len(re.findall(r"\x1b\[[0-9;]*m", coloured))
+    assert set(re.findall(r"\x1b\[[0-9;]*m", coloured)) <= ours
