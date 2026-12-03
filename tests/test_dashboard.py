@@ -3,8 +3,11 @@
 `render` is pure, so these tests need no process seams. The board fixture
 below is the plan's shared reference; later panels test against it too.
 """
+import os
 import re
 import time
+
+import pytest
 
 from cmuxwork import dashboard, history, status_cli
 from cmuxwork.board import ParkedRow, Row, SessionInfo
@@ -66,10 +69,62 @@ def fixture_parked() -> list[ParkedRow]:
                        branch="main", dirty=54)]
 
 
-def draw(rows=None, parked=None, *, color=False, width=81, height=None) -> str:
+def draw(rows=None, parked=None, *, color=False, width=81, height=None, activity=None) -> str:
     rows = fixture_rows() if rows is None else rows
     parked = fixture_parked() if parked is None else parked
-    return dashboard.render(rows, parked, None, NOW, color=color, width=width, height=height)
+    return dashboard.render(rows, parked, activity, NOW, color=color, width=width, height=height)
+
+
+CELL = history.CELL_SECONDS
+UNAVAILABLE = " activity unavailable: cannot read cmux's event log"
+LEGEND = " ▂▄▆█ working, taller is more tool calls   ━ waiting on you   · idle"
+
+
+def cell(state: str = "idle", calls: int = 0) -> history.Cell:
+    return history.Cell(state, calls)
+
+
+def totals(**overrides) -> history.Totals:
+    values = dict(since=NOW - 3600, partial=False, tool_calls=0, prompts=0,
+                  waited_seconds=0.0, longest_wait_seconds=0.0)
+    values.update(overrides)
+    return history.Totals(**values)
+
+
+def activity_of(lanes: dict, start: float | None = None, **total_overrides) -> history.Activity:
+    """An Activity whose newest cell holds NOW unless `start` is given."""
+    n = max((len(cells) for cells in lanes.values()), default=0)
+    if start is None:
+        start = (NOW // CELL) * CELL - (max(n, 1) - 1) * CELL
+    return history.Activity(start, lanes, totals(**total_overrides))
+
+
+def fixture_activity() -> history.Activity:
+    """62 cells (width 81) for the fixture's sessions; `s-atlas` has none."""
+    return activity_of({
+        "s-orbit": tuple(cell("running", 16 if i == 61 else 4) for i in range(62)),
+        "s-orbit-w1": (cell(history.NO_SESSION_CELL),) * 40 + (cell("running", 2),) * 22,
+        "s-quartz": (cell("idle"),) * 62,
+        "s-ended": (cell("running", 99),) * 62,
+    }, tool_calls=1284, prompts=31, waited_seconds=23 * 60 + 5, longest_wait_seconds=9 * 60)
+
+
+def strip(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
+def expected_axis(start: float, n: int, drawn: int) -> str:
+    """The axis worked out from each cell's UTC offset, independently of `tm_min`."""
+    chars = []
+    for i in range(drawn):
+        at = start + (n - drawn + i) * CELL
+        local = int(at) + time.localtime(at).tm_gmtoff
+        # A label needs one free column after the previous one and must end by the last cell.
+        free = len(chars) + 1 if chars else 0
+        if local % 3600 == 0 and i >= free and i + 5 <= drawn:
+            chars.extend(" " * (i - len(chars)))
+            chars.extend(f"{local // 3600 % 24:02d}:00")
+    return (" " * 18 + "".join(chars)) if chars else ""
 
 
 def lines_of(text: str) -> list[str]:
@@ -353,8 +408,9 @@ def test_parked_only_board_has_no_sessions_panel():
     for color in (False, True):
         lines = lines_of(draw([], [parked_row("x")], color=color))
         plain = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines]
+        # No log was read (`activity` None), so the unavailable line ends the board.
         assert plain[2:] == [" 0 sessions in 0 projects", " ◌ 1 parked", "",
-                             " NEEDS YOU", " Nothing needs you."]
+                             " NEEDS YOU", " Nothing needs you.", "", UNAVAILABLE]
         assert not any("SESSIONS" in line for line in plain)
 
 
@@ -460,6 +516,9 @@ def test_fixture_needs_you_and_sessions():
         " ● orbit           running      Fix memory visibility in API        now",
         "   └ w1            running      Write API regression tests          now",
         " ○ quartz          idle         Claude Code                         4 d ago",
+        # No log was read (`activity` None): the unavailable line follows Sessions.
+        "",
+        UNAVAILABLE,
     ]
 
 
@@ -521,3 +580,345 @@ def test_hostile_text_is_cleaned():
     ours = {BOLD, DIM, _BLUE, _YELLOW, _RESET, "\x1b[91m"}
     assert coloured.count("\x1b") == len(re.findall(r"\x1b\[[0-9;]*m", coloured))
     assert set(re.findall(r"\x1b\[[0-9;]*m", coloured)) <= ours
+
+
+# --- Activity -------------------------------------------------------------------
+
+
+@pytest.fixture
+def zone():
+    """Switches the process's local time zone for one test and restores it after."""
+    saved = os.environ.get("TZ")
+
+    def use(name: str) -> None:
+        os.environ["TZ"] = name
+        time.tzset()
+
+    yield use
+    if saved is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = saved
+    time.tzset()
+
+
+def lanes_in(chart: list[str], *labels: str) -> list[str]:
+    """The chart's lane lines, picked by the start of their label."""
+    return [line for line in chart if line.startswith(labels)]
+
+
+def test_fixture_activity_and_today():
+    activity = fixture_activity()
+    lines = lines_of(draw(activity=activity))
+    axis = expected_axis(activity.start, 62, 62)
+    assert axis
+    assert lines[15:] == [
+        "",
+        " ACTIVITY  last 5 h · one cell is 5 min",
+        axis,
+        " orbit            " + "▂" * 61 + "█",
+        "   └ w1           " + " " * 40 + "▁" * 22,
+        " quartz           " + "·" * 62,
+        LEGEND,
+        "",
+        " TODAY  1,284 tool calls · 31 prompts · waited on you 23 min (longest 9 min)",
+    ]
+    # The panels before Activity are the plan's reference blocks, unchanged.
+    assert lines[5:15] == lines_of(draw())[5:15]
+
+
+def test_lanes_follow_rows_and_sessions():
+    rows = [
+        row("b", sessions=(info("main", session_id="s-b"), info("w1", session_id="s-b1"),
+                           info("w2", session_id=None), info(None, session_id="s-b3"))),
+        row("a", sessions=(info("main", session_id="s-a"),)),
+        row("o", state="outside_cmux"),
+        row("c", sessions=(info("main", session_id="s-c"),)),
+    ]
+    lanes = {key: (cell(),) for key in ("s-a", "s-b", "s-b1", "s-b3", "s-x", "s-c-other")}
+    chart = panel(draw(rows, [], activity=activity_of(lanes)), "ACTIVITY")
+    assert lanes_in(chart, " b ", " a ", " c ", " o ", "   └ ") == [
+        " b                ·",
+        "   └ w1           ·",
+        "   └ —            ·",
+        " a                ·",
+    ]
+
+
+def test_lane_labels_are_shortened_to_their_cell():
+    rows = [row("abcdefghijklmnopq", sessions=(info("main", session_id="s1"),
+                                               info("abcdefghijklm", session_id="s2"),
+                                               info("abcdefghijkl", session_id="s3"))),
+            row("abcdefghijklmnop", sessions=(info("main", session_id="s4"),))]
+    lanes = {key: (cell(),) for key in ("s1", "s2", "s3", "s4")}
+    chart = panel(draw(rows, [], activity=activity_of(lanes)), "ACTIVITY")
+    assert lanes_in(chart, " abc", "   └ ") == [
+        " abcdefghijklmno… ·",
+        "   └ abcdefghijk… ·",
+        "   └ abcdefghijkl ·",
+        " abcdefghijklmnop ·",
+    ]
+
+
+def test_cells_drawn_are_the_newest_right_aligned():
+    rows = [row("a", sessions=(info(session_id="long"), info("w1", session_id="short"),
+                               info("w2", session_id="empty")))]
+    # 70 cells at width 81 (62 fit): the 8 oldest, marked waiting, are not drawn.
+    long = (cell("needs_input"),) * 8 + (cell("idle"),) * 61 + (cell("running"),)
+    short = (cell("running"),) * 3
+    chart = panel(draw(rows, [], activity=activity_of({"long": long, "short": short,
+                                                       "empty": ()})), "ACTIVITY")
+    assert chart[0] == " ACTIVITY  last 5 h · one cell is 5 min"
+    assert lanes_in(chart, " a ", "   └ ") == [
+        " a                " + "·" * 61 + "▁",
+        "   └ w1           " + " " * 59 + "▁▁▁",
+        "   └ w2",
+    ]
+
+
+def test_cell_glyphs():
+    rows = [row("a", sessions=(info(session_id="s"),))]
+    cells = (cell("running", 2), cell("needs_input", 50), cell("idle", 50),
+             cell(history.NO_SESSION_CELL, 50), cell("bogus", 50), cell("running", 2))
+    chart = panel(draw(rows, [], activity=activity_of({"s": cells})), "ACTIVITY")
+    assert lanes_in(chart, " a ") == [" a                █━·  █"]
+    assert chart[-1] == LEGEND
+
+
+def test_block_height_scales_to_the_busiest_drawn_running_cell():
+    rows = [row("a", sessions=(info(session_id="s"), info("w1", session_id="t")))]
+    # At width 30, 11 cells are drawn: the 500-call cell is older and does not count,
+    # nor do the idle cells' counts; the busiest drawn running cell has 8.
+    s = (cell("running", 500), cell("idle", 900)) + tuple(
+        cell("running", c) for c in (-3, 0, 1, 2, 3, 4, 5, 6, 7, 8))
+    t = (cell("idle", 900),) * 11
+    chart = panel(draw(rows, [], width=30, activity=activity_of({"s": s, "t": t})), "ACTIVITY")
+    assert lanes_in(chart, " a ") == [" a                ·▁▁▁▂▃▄▅▆▇█"]
+    # No tool calls in any drawn running cell: the lowest block.
+    zero = activity_of({"s": (cell("running", 0), cell("running", -1))})
+    assert lanes_in(panel(draw(rows, [], activity=zero), "ACTIVITY"), " a ") == \
+        [" a                ▁▁"]
+
+
+def test_activity_title_names_the_window():
+    rows = [row("a", sessions=(info(session_id="s"),))]
+    for count, width, span in ((62, 81, "last 5 h"), (288, 1000, "last 24 h"),
+                               (12, 81, "last 1 h"), (11, 81, "last 55 min"),
+                               (1, 81, "last 5 min"), (40, 30, "last 55 min")):
+        text = draw(rows, [], width=width, activity=activity_of({"s": (cell(),) * count}))
+        title = f" ACTIVITY  {span} · one cell is 5 min"
+        assert panel(text, "ACTIVITY")[0] == status_cli._cut(title, width)
+
+
+@pytest.mark.parametrize("name", ["UTC", "America/New_York", "Asia/Kolkata", "Asia/Kathmandu",
+                                  "Australia/Eucla", "America/St_Johns"])
+def test_axis_labels_full_local_hours(zone, name):
+    zone(name)
+    rows = [row("a", sessions=(info(session_id="s"),))]
+    for width, n in ((81, 62), (81, 70), (1000, 288), (40, 30)):
+        activity = activity_of({"s": (cell(),) * n})
+        drawn = min(n, dashboard.lane_cells(width))
+        axis = expected_axis(activity.start, n, drawn)
+        assert axis, (name, width, n)
+        chart = panel(draw(rows, [], width=width, activity=activity), "ACTIVITY")
+        assert chart[1] == axis
+        # Each label sits over a cell that starts on a full local hour.
+        for match in re.finditer(r"\d\d:00", axis):
+            at = activity.start + (n - drawn + match.start() - 18) * CELL
+            moment = time.localtime(at)
+            assert (moment.tm_min, moment.tm_sec) == (0, 0)
+            assert match.group() == f"{moment.tm_hour:02d}:00"
+
+
+def test_axis_leaves_out_labels_that_touch_or_run_past_the_end(monkeypatch):
+    activity = activity_of({"s": (cell(),) * 20})
+
+    def fake(full: dict):
+        """A local clock on which cell `index` starts at `full[index]`:00 and no other does."""
+        def localtime(at=None):
+            index = None if at is None else round((at - activity.start) / CELL)
+            hour, minute = (full[index], 0) if index in full else (1, 5)
+            return time.struct_time((2026, 12, 2, hour, minute, 0, 2, 336, 0))
+        return localtime
+
+    rows = [row("a", sessions=(info(session_id="s"),))]
+    # 0 is drawn; 3 overlaps it, 5 touches it; 6 is drawn; 11 touches 6; 16 runs past cell 19.
+    monkeypatch.setattr(time, "localtime", fake({0: 0, 3: 3, 5: 5, 6: 6, 11: 11, 16: 16}))
+    assert panel(draw(rows, [], activity=activity), "ACTIVITY")[1] == " " * 18 + "00:00 06:00"
+    # A label may end on the last cell.
+    monkeypatch.setattr(time, "localtime", fake({15: 15}))
+    assert panel(draw(rows, [], activity=activity), "ACTIVITY")[1] == " " * 33 + "15:00"
+    # No cell on a full hour: no axis line, and no blank line inside the panel.
+    monkeypatch.setattr(time, "localtime", fake({}))
+    assert panel(draw(rows, [], activity=activity), "ACTIVITY") == [
+        " ACTIVITY  last 1 h · one cell is 5 min", " a                " + "·" * 20, LEGEND]
+
+
+def test_no_matching_lane_draws_no_activity_but_today():
+    rows = [row("a", sessions=(info(session_id="s"), info("w1", session_id=None)))]
+    for activity in (activity_of({"other": (cell(),) * 5}), activity_of({}),
+                     activity_of({"s": ()})):
+        lines = lines_of(draw(rows, [], activity=activity))
+        assert not any("ACTIVITY" in line for line in lines)
+        assert lines[-2:] == ["", " TODAY  0 tool calls · 0 prompts · waited on you 0 min"]
+
+
+# --- Today ----------------------------------------------------------------------
+
+
+def today_line(**overrides) -> str:
+    text = draw([row("a", sessions=(info(session_id="s"),))], [],
+                activity=activity_of({}, **overrides), width=200)
+    return lines_of(text)[-1]
+
+
+def test_today_counts_and_waits():
+    assert today_line(tool_calls=1, prompts=1, waited_seconds=59.9) == \
+        " TODAY  1 tool call · 1 prompt · waited on you 0 min"
+    assert today_line(tool_calls=1284, prompts=2, waited_seconds=3599,
+                      longest_wait_seconds=60) == \
+        " TODAY  1,284 tool calls · 2 prompts · waited on you 59 min (longest 1 min)"
+    assert today_line(tool_calls=1_000_000, prompts=0, waited_seconds=3600,
+                      longest_wait_seconds=59.9) == \
+        " TODAY  1,000,000 tool calls · 0 prompts · waited on you 1 h 0 min"
+    assert today_line(tool_calls=5, prompts=1234, waited_seconds=2 * 3600 + 7 * 60 + 59,
+                      longest_wait_seconds=3600 + 120) == \
+        " TODAY  5 tool calls · 1,234 prompts · waited on you 2 h 7 min (longest 1 h 2 min)"
+    # Negative counts and durations are shown as 0; huge ones are shown whole.
+    assert today_line(tool_calls=-4, prompts=-1, waited_seconds=-30,
+                      longest_wait_seconds=-600) == \
+        " TODAY  0 tool calls · 0 prompts · waited on you 0 min"
+    assert today_line(tool_calls=10**12, waited_seconds=1e9, longest_wait_seconds=1e9) == \
+        (" TODAY  1,000,000,000,000 tool calls · 0 prompts · waited on you 277777 h 46 min"
+         " (longest 277777 h 46 min)")
+
+
+def test_today_partial_is_titled_since():
+    since = NOW - 5 * 3600 - 17 * 60
+    clock = time.strftime("%H:%M", time.localtime(since))
+    assert today_line(since=since, partial=True, prompts=3) == \
+        f" SINCE {clock}  0 tool calls · 3 prompts · waited on you 0 min"
+    assert today_line(since=since, partial=False).startswith(" TODAY  ")
+
+
+def test_activity_unavailable():
+    for rows, parked in ((fixture_rows(), fixture_parked()), ([], [parked_row("x")])):
+        lines = lines_of(draw(rows, parked))
+        assert lines[-2:] == ["", UNAVAILABLE]
+        assert not any(line.startswith((" ACTIVITY", " TODAY", " SINCE")) for line in lines)
+    assert lines_of(draw(color=True))[-1] == f" {DIM}{UNAVAILABLE[1:]}{_RESET}"
+
+
+def test_empty_board_ignores_activity():
+    for activity in (None, fixture_activity(), activity_of({})):
+        lines = lines_of(draw([], [], activity=activity))
+        assert lines[1:] == ["", " No projects open."]
+
+
+# --- Activity and Today: colour, width, hostile input ----------------------------
+
+
+def test_activity_and_today_colour_on():
+    rows = [row("a", sessions=(info(session_id="s"), info("w1", session_id="t")))]
+    activity = activity_of({"s": (cell("running", 1), cell("running", 2), cell("needs_input"),
+                                  cell("needs_input"), cell("idle"),
+                                  cell(history.NO_SESSION_CELL), cell("running", 2)),
+                            "t": (cell("idle"),) * 7},
+                           tool_calls=3, prompts=1, partial=True)
+    text = draw(rows, [], color=True, activity=activity)
+    chart = panel(text, f"{BOLD}ACTIVITY")
+    assert chart[0] == f" {BOLD}ACTIVITY{_RESET}  {DIM}last 35 min · one cell is 5 min{_RESET}"
+    # Calls 1 and 2 with at most 2: levels (8 - 1) // 2 = 3 and 7.
+    assert lanes_in(chart, " a ", "   └ ") == [
+        f" a                {_BLUE}▄█{_RESET}{_YELLOW}━━{_RESET}{DIM}·{_RESET} {_BLUE}█{_RESET}",
+        f"   └ w1           {DIM}·······{_RESET}",
+    ]
+    assert chart[-1] == (f" {_BLUE}▂▄▆█{_RESET} {DIM}working, taller is more tool calls{_RESET}"
+                         f"   {_YELLOW}━{_RESET} {DIM}waiting on you{_RESET}   {DIM}· idle{_RESET}")
+    clock = time.strftime("%H:%M", time.localtime(activity.totals.since))
+    assert lines_of(text)[-1] == \
+        f" {BOLD}SINCE {clock}{_RESET}  3 tool calls · 1 prompt · waited on you 0 min"
+    # The axis is dim from its first label to its last.
+    big = activity_of({"s": (cell(),) * 62})
+    axis = panel(draw(rows, [], color=True, activity=big), f"{BOLD}ACTIVITY")[1]
+    assert strip(axis) == expected_axis(big.start, 62, 62)
+    assert axis.lstrip(" ").startswith(DIM) and axis.endswith(_RESET) and axis.count(DIM) == 1
+    # Colour on or off, the text is the same once colour is removed.
+    for width in (30, 40, 81, 120, None):
+        plain = draw(width=width, activity=fixture_activity())
+        coloured = strip(draw(width=width, color=True, activity=fixture_activity()))
+        assert coloured[coloured.index(" NEEDS YOU"):] == plain[plain.index(" NEEDS YOU"):]
+        for line in lines_of(draw(width=width, color=True, activity=fixture_activity())):
+            opened = re.findall(r"\x1b\[(?!0m)[0-9;]*m", line)
+            assert len(opened) == line.count(_RESET)
+
+
+def test_activity_at_width_30():
+    rows = [row("a", sessions=(info(session_id="s"),))]
+    activity = activity_of({"s": (cell("running", 3),) * 62})
+    for color in (False, True):
+        text = draw(rows, [], width=30, color=color, activity=activity)
+        assert lanes_in(panel(strip(text), "ACTIVITY"), " a ") == [" a                " + "█" * 11]
+        assert all(status_cli._visible_len(line) <= 30 for line in lines_of(text))
+
+
+def test_renders_at_widths_81_120_and_40():
+    for width, drawn in ((81, 62), (120, 62), (40, 21)):
+        for color in (False, True):
+            text = draw(width=width, color=color, activity=fixture_activity())
+            lines = lines_of(text)
+            assert all(status_cli._visible_len(line) <= width for line in lines)
+            chart = panel(strip(text), "ACTIVITY")
+            assert chart[-1] == status_cli._cut(LEGEND, width)
+            assert lanes_in(chart, " orbit", " quartz") == [
+                " orbit            " + "▂" * (drawn - 1) + "█",
+                " quartz           " + "·" * drawn,
+            ]
+            assert strip(lines[-1]).startswith(" TODAY  1,284 tool calls")
+            # Panels stay one blank line apart, with no trailing spaces.
+            assert all(line == line.rstrip() for line in lines)
+            assert all(not (a == "" and b == "") for a, b in zip(lines, lines[1:]))
+
+
+def test_hostile_lane_labels_are_cleaned():
+    def board_with(project: str, role: str) -> list[Row]:
+        return [row(project, sessions=(info("main", session_id="s"),
+                                       info(role, session_id="t")))]
+
+    lanes = {"s": (cell("running", 1),) * 5, "t": (cell("idle"),) * 5}
+    clean = draw(board_with("plain", "w1"), [], activity=activity_of(lanes))
+    hostile = draw(board_with("ev\x1bil\nx", "w\x1b\n1"), [], activity=activity_of(lanes))
+    assert len(lines_of(hostile)) == len(lines_of(clean))
+    assert "\x1b" not in hostile
+    assert lanes_in(panel(hostile, "ACTIVITY"), " ev", "   └ ") == [
+        " " + f"{'ev?il?x':<17}" + "█████",
+        "   └ " + f"{'w??1':<13}" + "·····",
+    ]
+    coloured = draw(board_with("ev\x1b[31mil\nx", "w\x1b[2J\n1"), [], color=True,
+                    activity=activity_of(lanes))
+    assert set(re.findall(r"\x1b\[[0-9;]*m", coloured)) <= {BOLD, DIM, _BLUE, _YELLOW, _RESET}
+
+
+def test_odd_activity_content_never_raises():
+    rows = [row("a", sessions=(info(session_id="s"), info("w1", session_id="t"),
+                               info("w2", session_id="u")))]
+    odd = [
+        activity_of({"s": (), "t": (), "u": ()}),
+        activity_of({"s": (cell("running", 10**30),), "t": (cell("weird", -5),) * 400,
+                     "u": (cell("needs_input", -1), cell("running", -7))}),
+        activity_of({"s": (cell("running", -1),) * 3}, tool_calls=-1, prompts=10**20,
+                    waited_seconds=-1e300, longest_wait_seconds=1e300),
+        activity_of({"s": (cell(),) * 3}, start=1e300, since=1e300, partial=True),
+        activity_of({"s": (cell(),) * 3}, start=-1e300, since=float("nan"), partial=True,
+                    waited_seconds=float("inf"), longest_wait_seconds=float("nan")),
+    ]
+    for activity in odd:
+        for width in (30, 81, 1000, None):
+            for color in (False, True):
+                text = draw(rows, [], width=width, color=color, activity=activity)
+                limit = 100 if width is None else width
+                assert all(status_cli._visible_len(line) <= limit for line in lines_of(text))
+    # A lane of 400 cells draws at most `lane_cells(width)` of them.
+    chart = panel(draw(rows, [], width=1000, activity=odd[1]), "ACTIVITY")
+    assert chart[0].startswith(" ACTIVITY  last 24 h ")
+    assert max(len(line) for line in chart[1:-1]) <= 18 + 288

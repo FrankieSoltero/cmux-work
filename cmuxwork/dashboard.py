@@ -82,6 +82,38 @@ _FURTHER = "  └ "
 _DOING_MIN = 12
 _DOING_MARGIN = 45
 
+# Activity: a lane label takes 18 columns (the indent and the project in 17,
+# or `   └ ` and the role in 13); the cells and the axis labels follow it.
+_ACTIVITY_TITLE = "ACTIVITY"
+_CELL_MINUTES = history.CELL_SECONDS // 60
+_SPAN = "last {span} · one cell is {minutes} min"
+_LANE_PROJECT_WIDTH = 17
+_LANE_FURTHER = "   └ "
+_LANE_ROLE_WIDTH = 13
+_LANE_LABEL_WIDTH = len(_INDENT) + _LANE_PROJECT_WIDTH
+_HOUR_LABEL_WIDTH = len("00:00")
+_BLOCKS = "▁▂▃▄▅▆▇█"
+# Each cell state's glyph and colour; a running cell's glyph is a block (None
+# here) whose height is its tool calls. Any other state is drawn as a space.
+_CELL_GLYPHS = {
+    board.RUNNING: (None, status_cli._BLUE),
+    board.NEEDS_INPUT: ("━", status_cli._YELLOW),
+    board.IDLE: ("·", _DIM),
+}
+_BLANK_CELL = (" ", None)
+# The legend as (text, colour) pieces; None leaves a piece uncoloured.
+_LEGEND = (
+    ("▂▄▆█", status_cli._BLUE), (" ", None), ("working, taller is more tool calls", _DIM),
+    ("   ", None), ("━", status_cli._YELLOW), (" ", None), ("waiting on you", _DIM),
+    ("   ", None), ("· idle", _DIM),
+)
+
+# Today, or `SINCE HH:MM` when the logs start after local midnight.
+_TODAY_TITLE = "TODAY"
+_SINCE_TITLE = "SINCE {clock}"
+_UNKNOWN_CLOCK = "--:--"
+_UNAVAILABLE = "activity unavailable: cannot read cmux's event log"
+
 
 def _width(width: int | None) -> int:
     """The width the screen is drawn at: DEFAULT_WIDTH when unknown, never under MIN_WIDTH."""
@@ -292,14 +324,165 @@ def _sessions(rows: list[board.Row], now: float, color: bool, width: int) -> lis
     return lines
 
 
+def _local(at: float) -> time.struct_time | None:
+    """The local time of `at`, or None when it is outside what the platform can convert."""
+    try:
+        return time.localtime(at)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _whole(value: float) -> int:
+    """`value` as a whole number of at least 0; 0 when it is not a finite number."""
+    try:
+        return max(0, int(value))
+    except (OverflowError, ValueError):
+        return 0
+
+
+def _lanes(rows: list[board.Row], activity: history.Activity) -> list[tuple[str, tuple]]:
+    """(label, cells) for each session with a lane: rows in order, sessions in order.
+
+    A row's first session is labelled with the project, a further one with
+    `└` and its role (`—` when it has none). Both go through `_cell`, which
+    cleans them and keeps one space before the first cell.
+    """
+    found = []
+    for row in rows:
+        for index, info in enumerate(row.sessions):
+            cells = activity.lanes.get(info.session_id) if info.session_id is not None else None
+            if cells is None:
+                continue
+            if index == 0:
+                label = _INDENT + _cell(row.project, _LANE_PROJECT_WIDTH)
+            else:
+                role = status_cli.NONE_CELL if info.role is None else info.role
+                label = _LANE_FURTHER + _cell(role, _LANE_ROLE_WIDTH)
+            found.append((label, cells))
+    return found
+
+
+def _span(drawn: int) -> str:
+    """How long `drawn` cells last: `N h` (floored) from an hour on, else `N min`."""
+    minutes = drawn * _CELL_MINUTES
+    return f"{minutes // 60} h" if minutes >= 60 else f"{minutes} min"
+
+
+def _axis(first: float, drawn: int, color: bool) -> str | None:
+    """`HH:00` over each drawn cell that starts on a full local hour; None when there is none.
+
+    `first` is the start of the first drawn cell. A label is left out when it
+    would touch or overlap the previous one, or run past the last cell.
+    """
+    text = ""
+    for index in range(drawn - _HOUR_LABEL_WIDTH + 1):
+        if text and index <= len(text):
+            continue
+        moment = _local(first + index * history.CELL_SECONDS)
+        if moment is None or moment.tm_min or moment.tm_sec:
+            continue
+        text += " " * (index - len(text)) + f"{moment.tm_hour:02d}:00"
+    if not text:
+        return None
+    lead = len(text) - len(text.lstrip(" "))
+    return " " * (_LANE_LABEL_WIDTH + lead) + _paint(text[lead:], _DIM, color)
+
+
+def _lane_line(label: str, cells: tuple, drawn: int, most: int, color: bool) -> str:
+    """One lane: its label, then its cells right-aligned to the newest drawn cell.
+
+    Neighbouring cells of one colour share one colour sequence.
+    """
+    parts = [label, " " * (drawn - len(cells))]
+    run: list[str] = []
+    run_colour = None
+    for item in cells:
+        glyph, colour = _CELL_GLYPHS.get(item.state, _BLANK_CELL)
+        if glyph is None:
+            if most:
+                level = (max(0, item.tool_calls) * 8 - 1) // most
+                glyph = _BLOCKS[max(0, min(len(_BLOCKS) - 1, level))]
+            else:
+                glyph = _BLOCKS[0]
+        if colour != run_colour and run:
+            parts.append(_paint("".join(run), run_colour, color) if run_colour else "".join(run))
+            run = []
+        run_colour = colour
+        run.append(glyph)
+    if run:
+        parts.append(_paint("".join(run), run_colour, color) if run_colour else "".join(run))
+    return "".join(parts).rstrip(" ")
+
+
+def _activity(rows: list[board.Row], activity: history.Activity, color: bool,
+              width: int) -> list[str]:
+    """The title, the hour axis, one lane per session with a lane, and the legend.
+
+    Each lane shows its newest `lane_cells(width)` cells at most. Lanes are
+    expected to hold the same number of cells; a shorter one is drawn
+    right-aligned to the newest cell. No panel (an empty list) when no
+    session has a lane or no lane has a cell.
+    """
+    lanes = _lanes(rows, activity)
+    longest = max((len(cells) for _, cells in lanes), default=0)
+    drawn = min(longest, lane_cells(width))
+    if not drawn:
+        return []
+    shown = [(label, cells[-drawn:]) for label, cells in lanes]
+    # Block heights are scaled to the busiest running cell on screen.
+    most = max((max(0, item.tool_calls) for _, cells in shown for item in cells
+                if item.state == board.RUNNING), default=0)
+    span = _SPAN.format(span=_span(drawn), minutes=_CELL_MINUTES)
+    lines = [_INDENT + _paint(_ACTIVITY_TITLE, _BOLD, color) + "  " + _paint(span, _DIM, color)]
+    first = activity.start + (longest - drawn) * history.CELL_SECONDS
+    axis = _axis(first, drawn, color)
+    # Without a label the axis would be a blank line, which separates panels.
+    if axis is not None:
+        lines.append(axis)
+    lines.extend(_lane_line(label, cells, drawn, most, color) for label, cells in shown)
+    lines.append(_INDENT + "".join(_paint(text, colour, color) if colour else text
+                                   for text, colour in _LEGEND))
+    return lines
+
+
+def _counted(count: int, word: str) -> str:
+    """`count` with thousands separators and `word`, plural unless the count is 1."""
+    return f"{count:,} {word}" if count == 1 else f"{count:,} {word}s"
+
+
+def _wait(seconds: int) -> str:
+    """A wait as `M min` under an hour (floored), else `H h M min`."""
+    if seconds < 3600:
+        return f"{seconds // 60} min"
+    return f"{seconds // 3600} h {seconds % 3600 // 60} min"
+
+
+def _today(totals: history.Totals, color: bool) -> list[str]:
+    """The day's tool calls, prompts and waits, titled `SINCE HH:MM` when the logs start later."""
+    if totals.partial:
+        moment = _local(totals.since)
+        clock = _UNKNOWN_CLOCK if moment is None else time.strftime("%H:%M", moment)
+        title = _SINCE_TITLE.format(clock=clock)
+    else:
+        title = _TODAY_TITLE
+    longest = _whole(totals.longest_wait_seconds)
+    text = (f"{_counted(_whole(totals.tool_calls), 'tool call')} · "
+            f"{_counted(_whole(totals.prompts), 'prompt')} · "
+            f"waited on you {_wait(_whole(totals.waited_seconds))}")
+    if longest >= 60:
+        text += f" (longest {_wait(longest)})"
+    return [_INDENT + _paint(title, _BOLD, color) + "  " + text]
+
+
 def render(rows: list[board.Row], parked: list[board.ParkedRow],
            activity: history.Activity | None, now: float, *, color: bool,
            width: int | None, height: int | None) -> str:
     """The dashboard as text: the panels in order, one blank line apart, ending in a newline.
 
     `width` None means unknown (DEFAULT_WIDTH is used). No line is wider than
-    the width: a longer one is cut with an ellipsis. `activity` and `height`
-    are not used yet.
+    the width: a longer one is cut with an ellipsis. `activity` None means
+    cmux's event log could not be read: one line says so in place of the
+    Activity and Today panels. `height` is not used yet.
     """
     w = _width(width)
     panels = [_header(now, color, w)]
@@ -311,6 +494,13 @@ def render(rows: list[board.Row], parked: list[board.ParkedRow],
         # With only parked projects there is no session to list: no heading over nothing.
         if rows:
             panels.append(_sessions(rows, now, color, w))
+        if activity is None:
+            panels.append([_INDENT + _paint(_UNAVAILABLE, _DIM, color)])
+        else:
+            chart = _activity(rows, activity, color, w)
+            if chart:
+                panels.append(chart)
+            panels.append(_today(activity.totals, color))
     lines = []
     for panel in panels:
         if lines:
