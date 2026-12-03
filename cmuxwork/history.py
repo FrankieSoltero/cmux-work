@@ -24,7 +24,8 @@ MAX_CELLS = 288
 
 HOOK_PREFIX = "agent.hook."
 _HOOK_PREFIX_BYTES = HOOK_PREFIX.encode("utf-8")
-PHASE_KEY = "phase"
+# The payload key `sessions.next_state` and `sessions.is_first_report` read.
+PHASE_KEY = sessions.PHASE_KEY
 
 TOOL_EVENT = "agent.hook.PreToolUse"
 PROMPT_EVENT = "agent.hook.UserPromptSubmit"
@@ -274,8 +275,12 @@ def build_activity(events: list[Event], started: Mapping[str, float | None], now
     start time, or None when unknown (then its first event is its start).
     Events are taken in list order, as `sessions.load_sessions` takes them,
     and each session's state follows `sessions.next_state` from idle. An
-    event id that is not a key of `started` is in no lane, and counts in the
-    totals only when it starts with `claude-` (a Claude session that ended).
+    event id that names no key of `started` is in no lane, and counts in the
+    totals only when it names a Claude session (a Claude session that ended):
+    `claude-<id>`, or cmux 0.65.2's `cmux-feed-v1:` form with agent `claude`.
+    A tool call or prompt counts once, on its first report (`phase` absent or
+    "received", see `sessions.is_first_report`), not again when cmux logs it
+    as completed.
     A wait runs from entering needs_input to the session's next event that
     changes its state; one still open at the end runs to `now` for a live
     session and is dropped for an ended one. Pure: no files, no clock.
@@ -294,12 +299,23 @@ def build_activity(events: list[Event], started: Mapping[str, float | None], now
     waits: list[float] = []
     tool_calls = prompts = 0
     for event in events:
-        # The same id matching as load_sessions: the store id, bare or with `claude-`.
+        # The same id matching as load_sessions: the store id, bare or in
+        # either form cmux writes for a Claude session.
         lane_id = sessions._store_session_id(event.session_id, started)
-        if lane_id is None and not event.session_id.startswith(sessions.EVENT_ID_PREFIX):
-            continue
-        key = event.session_id if lane_id is None else lane_id
-        if event.at >= since:
+        if lane_id is None:
+            # A Claude session that has ended is keyed by its bare id, so a
+            # log spanning the cmux 0.65.2 update counts it once; the bare id
+            # is no key of `started`, or it would have a lane. Another
+            # agent's event, or a malformed id, is skipped.
+            key = sessions.claude_session_id(event.session_id)
+            if key is None:
+                continue
+        else:
+            key = lane_id
+        # cmux logs each hook event twice (received, then completed): only the
+        # first report is a tool call or a prompt.
+        first_report = sessions.is_first_report(event.payload)
+        if event.at >= since and first_report:
             if event.name == TOOL_EVENT:
                 tool_calls += 1
             elif event.name == PROMPT_EVENT:
@@ -308,14 +324,14 @@ def build_activity(events: list[Event], started: Mapping[str, float | None], now
         if lane is not None:
             if lane.first_at is None or event.at < lane.first_at:
                 lane.first_at = event.at
-            if event.name == TOOL_EVENT:
+            if event.name == TOOL_EVENT and first_report:
                 lane.tool_times.append(event.at)
 
         old = states.get(key, sessions.IDLE)
         new = sessions.next_state(old, event.name, event.payload)
         if new is None or new == old:
-            # No change: a wait goes on through a repeated block or a
-            # permission request's "completed" event.
+            # No change: a wait goes on through a repeated block or any
+            # hook's "completed" event.
             continue
         states[key] = new
         if old == sessions.NEEDS_INPUT:

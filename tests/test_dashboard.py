@@ -3,6 +3,7 @@
 `render` is pure, so these tests need no process seams. The board fixture
 below is the plan's shared reference; later panels test against it too.
 """
+import colorsys
 import os
 import re
 import time
@@ -14,8 +15,9 @@ from cmuxwork.board import ParkedRow, Row, SessionInfo
 from cmuxwork.status_cli import _BLUE, _RESET, _YELLOW
 
 NOW = 1_800_000_000.0
-BOLD = "\x1b[1m"
-DIM = "\x1b[90m"
+BOLD = dashboard._BOLD
+DIM = dashboard._DIM
+RED = dashboard._RED
 RIGHT = "updated {} · refreshes every 10 s"
 
 
@@ -366,6 +368,120 @@ def test_hostile_project_name_changes_nothing():
     assert "\x1b[31m" not in coloured
 
 
+# --- Colour: readable on a black and on a white background -----------------------
+
+BLACK = (0, 0, 0)
+WHITE = (255, 255, 255)
+# xterm's 256-colour palette: 16-231 are a 6x6x6 cube with these levels, 232-255
+# a grey ramp. Unlike codes 30-37 and 90-97, these do not depend on the theme.
+_CUBE_LEVELS = (0, 95, 135, 175, 215, 255)
+_PALETTE_SEQUENCE = re.compile(r"\x1b\[38;5;(\d+)m")
+_ANY_SEQUENCE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def palette_rgb(n: int) -> tuple[int, int, int]:
+    """The RGB value of xterm 256-colour palette entry `n` (16 to 255)."""
+    if n >= 232:
+        grey = 8 + 10 * (n - 232)
+        return grey, grey, grey
+    n -= 16
+    return _CUBE_LEVELS[n // 36], _CUBE_LEVELS[n // 6 % 6], _CUBE_LEVELS[n % 6]
+
+
+def luminance(rgb: tuple[int, int, int]) -> float:
+    """WCAG relative luminance of an sRGB colour."""
+    def linear(channel: int) -> float:
+        c = channel / 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (linear(channel) for channel in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
+    """WCAG contrast ratio of two colours, from 1 to 21."""
+    lighter, darker = sorted((luminance(a), luminance(b)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def colour_constants() -> dict[str, str]:
+    """Every colour sequence constant of dashboard and status_cli; bold and reset are not colours."""
+    found = {}
+    for module in (dashboard, status_cli):
+        for name, value in vars(module).items():
+            if (isinstance(value, str) and _ANY_SEQUENCE.fullmatch(value)
+                    and value not in (dashboard._BOLD, status_cli._RESET)):
+                found[f"{module.__name__}.{name}"] = value
+    return found
+
+
+def sequence_rgb(sequence: str) -> tuple[int, int, int]:
+    match = _PALETTE_SEQUENCE.fullmatch(sequence)
+    assert match and 16 <= int(match[1]) <= 255, repr(sequence)
+    return palette_rgb(int(match[1]))
+
+
+def assert_no_theme_colour(text: str) -> set[str]:
+    """Every escape in `text` is reset, bold or a fixed palette foreground; returns them."""
+    sequences = _ANY_SEQUENCE.findall(text)
+    assert text.count("\x1b") == len(sequences)
+    for sequence in set(sequences):
+        if sequence not in (status_cli._RESET, dashboard._BOLD):
+            sequence_rgb(sequence)
+    return set(sequences)
+
+
+def test_colour_constants_found():
+    assert set(colour_constants()) == {
+        "cmuxwork.dashboard._DIM", "cmuxwork.dashboard._RED",
+        "cmuxwork.status_cli._YELLOW", "cmuxwork.status_cli._BLUE",
+    }
+    assert dashboard._BOLD == "\x1b[1m"
+    assert status_cli._RESET == "\x1b[0m"
+
+
+@pytest.mark.parametrize("name", sorted(colour_constants()))
+def test_colour_readable_on_black_and_white(name):
+    rgb = sequence_rgb(colour_constants()[name])
+    assert contrast(rgb, BLACK) >= 4.5, (name, rgb)
+    assert contrast(rgb, WHITE) >= 3.0, (name, rgb)
+
+
+def test_contrast_check_can_fail():
+    assert palette_rgb(16) == BLACK and palette_rgb(231) == WHITE
+    assert palette_rgb(244) == (128, 128, 128)
+    assert contrast(BLACK, WHITE) == pytest.approx(21.0)
+    # The usual dark values of the theme colours this replaced fail on black:
+    # xterm's blue (34) and Terminal.app's bright black (90).
+    assert contrast((0, 0, 238), BLACK) < 4.5
+    assert contrast((102, 102, 102), BLACK) < 4.5
+    # A dark palette grey fails on black; a pale palette yellow fails on white.
+    assert contrast(palette_rgb(238), BLACK) < 4.5
+    assert contrast(palette_rgb(229), WHITE) < 3.0
+
+
+def test_colours_keep_their_meaning():
+    def hue_and_saturation(sequence: str) -> tuple[float, float]:
+        h, s, _ = colorsys.rgb_to_hsv(*(c / 255 for c in sequence_rgb(sequence)))
+        return h * 360, s
+
+    assert hue_and_saturation(DIM)[1] == 0  # a neutral grey
+    hue, saturation = hue_and_saturation(_BLUE)
+    assert 190 <= hue <= 250 and saturation > 0.5
+    hue, saturation = hue_and_saturation(_YELLOW)
+    assert 40 <= hue <= 70 and saturation > 0.5
+    hue, saturation = hue_and_saturation(RED)
+    assert (hue <= 10 or hue >= 350) and saturation > 0.5
+
+
+def test_no_theme_colour_in_a_coloured_dashboard():
+    rows = fixture_rows() + [row("o", state="outside_cmux"), row("n", state="no_session")]
+    for width in (40, 81, None):
+        text = draw(rows, color=True, width=width, activity=fixture_activity())
+        used = assert_no_theme_colour(text)
+        assert used == {BOLD, DIM, RED, _BLUE, _YELLOW, _RESET}
+        assert "\x1b" not in draw(rows, width=width, activity=fixture_activity())
+
+
 # --- Needs you ------------------------------------------------------------------
 
 
@@ -541,7 +657,7 @@ def test_fixture_needs_you_and_sessions():
 
 
 def test_colour_on_needs_you_and_sessions():
-    red = "\x1b[91m"
+    red = RED
     text = draw(color=True, width=81)
     needs = panel(text, f"{BOLD}NEEDS YOU")
     assert needs == [
@@ -595,7 +711,7 @@ def test_hostile_text_is_cleaned():
     # With colour on, every escape in the output is one of the dashboard's own colours.
     coloured = draw(board_with("do\x1b[2J\nit\r\tnow", "w\x1b\n1", "1d\x1b[31m\n2h"), [],
                     color=True)
-    ours = {BOLD, DIM, _BLUE, _YELLOW, _RESET, "\x1b[91m"}
+    ours = {BOLD, DIM, _BLUE, _YELLOW, _RESET, RED}
     assert coloured.count("\x1b") == len(re.findall(r"\x1b\[[0-9;]*m", coloured))
     assert set(re.findall(r"\x1b\[[0-9;]*m", coloured)) <= ours
 
@@ -1093,7 +1209,7 @@ def test_repos_narrow_widths():
 
 
 def test_repos_colour_on():
-    red = "\x1b[91m"
+    red = RED
     lines = panel(draw(color=True), f"{BOLD}REPOS")
     assert lines == [
         f" {BOLD}REPOS{_RESET}" + " " * 11 + f"{DIM}BRANCH{_RESET}" + " " * 16
@@ -1109,7 +1225,7 @@ def test_repos_colour_on():
 
 
 def test_repos_colour_of_handoff_and_count():
-    red = "\x1b[91m"
+    red = RED
     rows = [row("edge", handoff_at=NOW - 259200), row("old", handoff_at=NOW - 259201),
             row("nil", handoff_at=None)]
     parked = [parked_row("park", handoff_at=NOW - 10**6, dirty=4)]
@@ -1169,7 +1285,7 @@ def test_repos_hostile_text_is_cleaned():
     coloured = draw([row("p", branch="fix\x1b[31m\nb", dirty=2)],
                     [parked_row("q\x1b\nr", branch="ma\x1b[2Jin")], color=True)
     assert set(re.findall(r"\x1b\[[0-9;]*m", coloured)) <= {BOLD, DIM, _BLUE, _YELLOW, _RESET,
-                                                            "\x1b[91m"}
+                                                            RED}
     assert coloured.count("\x1b") == len(re.findall(r"\x1b\[[0-9;]*m", coloured))
 
 

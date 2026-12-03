@@ -9,6 +9,7 @@ state file and transcripts are never touched.
 import json
 import os
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -130,9 +131,11 @@ def ws(title: str, wid: str, *surfaces: Surface, description: str | None = None)
 
 def sess(sid: str, wid: str, cwd: Path, *, state: str = IDLE, surface: str | None = None,
          pid: int | None = None, at: float = NOW - 60,
-         started_at: float | None = None) -> Session:
+         started_at: float | None = None, lifecycle: str | None = None,
+         last_body: str | None = None) -> Session:
     return Session(session_id=sid, workspace_id=wid, surface_id=surface, cwd=cwd, pid=pid,
-                   state=state, last_event_at=at, started_at=started_at)
+                   state=state, last_event_at=at, started_at=started_at, lifecycle=lifecycle,
+                   last_body=last_body)
 
 
 def proj(fake: Fake, name: str, *, parked_at=None, stop_failed_at=None) -> Project:
@@ -257,8 +260,9 @@ def test_sidebar_other_value_keeps_needs_input(fake):
 
 
 def test_sidebar_consulted_only_for_needs_input(fake):
+    # The pane's title says something, so the "doing" fallback needs no read either.
     proj(fake, "demo_skill")
-    fake.workspaces = [ws("demo_skill", "W1", surf("S1"))]
+    fake.workspaces = [ws("demo_skill", "W1", surf("S1", "Fix the parser"))]
     fake.sessions = [sess("a", "W1", fake.root / "demo_skill", state=IDLE, surface="S1")]
     fake.sidebar = {"workspace:W1": {"claude_code": "Running"}}
     assert only_row(fake).state == "idle"
@@ -296,6 +300,36 @@ def test_sidebar_call_fails(fake):
     fake.sidebar_error = True
     assert only_row(fake).state == "needs_input"
     assert fake.calls["sidebar_status"] == ["workspace:W1"]
+
+
+# --- a session cmux records the state of (`agentLifecycle`) ------------------------
+# cmux 0.65.2 shows `claude_code=Running` in the sidebar for a session that has
+# waited on a permission prompt for half an hour, so the sidebar label only
+# corrects a session whose store entry carries no state of its own.
+
+
+@pytest.mark.parametrize("lifecycle", ["needsInput", "idle", "backgroundWorkPending", "running"])
+def test_lifecycle_session_needing_input_is_not_turned_running_by_the_sidebar(fake, lifecycle):
+    proj(fake, "demo_skill")
+    fake.workspaces = [ws("demo_skill", "W1", surf("S1", "Fix the parser"))]
+    fake.sessions = [sess("a", "W1", fake.root / "demo_skill", state=NEEDS_INPUT, surface="S1",
+                          lifecycle=lifecycle)]
+    fake.sidebar = {"workspace:W1": {"claude_code": "Running"}}
+    row = only_row(fake)
+    assert row.state == "needs_input"
+    assert [s.state for s in row.sessions] == ["needs_input"]
+    assert fake.calls["sidebar_status"] == []
+
+
+@pytest.mark.parametrize("state", [RUNNING, IDLE])
+def test_lifecycle_session_state_is_final(fake, state):
+    proj(fake, "demo_skill")
+    fake.workspaces = [ws("demo_skill", "W1", surf("S1", "Fix the parser"))]
+    fake.sessions = [sess("a", "W1", fake.root / "demo_skill", state=state, surface="S1",
+                          lifecycle="idle")]
+    fake.sidebar = {"workspace:W1": {"claude_code": "Running"}}
+    assert only_row(fake).state == state
+    assert fake.calls["sidebar_status"] == []
 
 
 def test_workspace_not_in_state_inside_code_root(fake):
@@ -921,3 +955,216 @@ def test_si_json_session_keys_unchanged():
     for session in out["rows"][0]["sessions"]:
         assert set(session) == {"role", "state", "doing", "last_active", "instructed",
                                 "name_prefix"}
+
+
+# --- what a session is doing when its pane has no title ---------------------------
+# Claude Code titles a pane only after a person types a prompt, so a session
+# driven by messages from another session shows `Claude Code`. The board then
+# takes the sidebar's program status (one session in the workspace), else the
+# first line of the last message cmux recorded for the session.
+
+UNTITLED = "✳ Claude Code"
+PROGRAM_STATUS = "claude-code · Parser fix ready for review"
+
+
+def one_untitled(fake: Fake, *, title: str = UNTITLED, state: str = IDLE,
+                 lifecycle: str | None = "idle", last_body: str | None = "Done with the parser",
+                 sidebar: dict[str, str] | None = None) -> None:
+    proj(fake, "demo_skill")
+    fake.workspaces = [ws("demo_skill", "W1", surf("S1", title))]
+    fake.sessions = [sess("a", "W1", fake.root / "demo_skill", state=state, surface="S1",
+                          lifecycle=lifecycle, last_body=last_body)]
+    fake.sidebar = {"workspace:W1": {"program_status": PROGRAM_STATUS} if sidebar is None else sidebar}
+
+
+def test_doing_title_wins_and_the_sidebar_is_not_read(fake):
+    one_untitled(fake, title="✳ Fix the parser", state=NEEDS_INPUT, lifecycle="needsInput")
+    row = only_row(fake)
+    assert (row.doing, [s.doing for s in row.sessions]) == ("Fix the parser", ["Fix the parser"])
+    assert fake.calls["sidebar_status"] == []
+
+
+def test_doing_program_status_comes_second(fake):
+    one_untitled(fake)
+    row = only_row(fake)
+    assert row.doing == "Parser fix ready for review"
+    assert [s.doing for s in row.sessions] == ["Parser fix ready for review"]
+
+
+def test_doing_last_body_comes_third(fake):
+    one_untitled(fake, sidebar={"claude_code": "Idle"})
+    assert only_row(fake).doing == "Done with the parser"
+
+
+def test_doing_is_none_when_nothing_says_anything(fake):
+    one_untitled(fake, sidebar={}, last_body=None)
+    row = only_row(fake)
+    assert (row.doing, [s.doing for s in row.sessions]) == (None, [None])
+
+
+@pytest.mark.parametrize("title", ["Claude Code", "claude code", "zsh", "~/Desktop/Code"])
+def test_doing_falls_back_for_every_title_that_says_nothing(fake, title):
+    one_untitled(fake, title=title)
+    assert only_row(fake).doing == "Parser fix ready for review"
+
+
+def test_doing_falls_back_for_a_session_without_a_surface(fake):
+    one_untitled(fake, sidebar={})
+    fake.sessions = [replace(fake.sessions[0], surface_id="S-NOWHERE")]
+    assert only_row(fake).doing == "Done with the parser"
+
+
+@pytest.mark.parametrize("value", [
+    "claude-code",  # no separator
+    "claude-code · ",  # nothing after it
+    "claude-code ·    ",
+    "claude-code · Working",  # the generic word
+    "claude-code · working",
+    "claude-code ·  WORKING ",
+])
+def test_doing_program_status_that_says_nothing(fake, value):
+    one_untitled(fake, sidebar={"program_status": value})
+    assert only_row(fake).doing == "Done with the parser"
+
+
+def test_doing_program_status_key_missing(fake):
+    one_untitled(fake, sidebar={"claude_code": "Running", "other": "x · y"})
+    assert only_row(fake).doing == "Done with the parser"
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("claude-code · Parser plan · then docs", "Parser plan · then docs"),
+    ("claude-code ·   Parser plan  ", "Parser plan"),
+    (" · Parser plan", "Parser plan"),
+])
+def test_doing_program_status_loses_only_the_program_and_first_separator(fake, value, expected):
+    one_untitled(fake, sidebar={"program_status": value})
+    assert only_row(fake).doing == expected
+
+
+def test_doing_program_status_skipped_for_two_sessions(fake):
+    proj(fake, "demo_skill")
+    fake.workspaces = [ws("demo_skill", "W1", surf("S1", UNTITLED), surf("S2", UNTITLED))]
+    fake.sessions = [
+        sess("a", "W1", fake.root / "demo_skill", state=RUNNING, surface="S1", lifecycle="running",
+             last_body="First session's message"),
+        sess("b", "W1", fake.root / "demo_skill" / "docs", surface="S2", lifecycle="idle",
+             last_body="Second session's message"),
+    ]
+    fake.sidebar = {"workspace:W1": {"program_status": PROGRAM_STATUS}}
+    row = only_row(fake)
+    assert row.doing == "First session's message"
+    assert [s.doing for s in row.sessions] == ["First session's message", "Second session's message"]
+    assert fake.calls["sidebar_status"] == []
+
+
+def test_doing_sidebar_failure_falls_to_last_body(fake):
+    one_untitled(fake)
+    fake.sidebar_error = True
+    assert only_row(fake).doing == "Done with the parser"
+    assert fake.calls["sidebar_status"] == ["workspace:W1"]
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("\n  \n  Done with the parser  \nSecond line", "Done with the parser"),
+    ("One line", "One line"),
+    ("First\r\nSecond", "First"),
+])
+def test_doing_last_body_first_non_blank_line_stripped(fake, body, expected):
+    one_untitled(fake, sidebar={}, last_body=body)
+    assert only_row(fake).doing == expected
+
+
+# The fallback texts are free text that often starts with Markdown marks. The
+# workspace description is passed to cmux as the value after `--description`,
+# where a leading `-` could be read as an option, so leading marks are dropped
+# as `cmux.clean_title` drops them from a title.
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("- Fixed the parser", "Fixed the parser"),
+    ("## Summary\nThe parser now reads both forms.", "Summary"),
+    ("---\n  \n- Real line\nmore", "Real line"),
+    ("***\n___\n", None),
+    ("> 1. First step", "1. First step"),
+])
+def test_doing_last_body_loses_leading_marks(fake, body, expected):
+    one_untitled(fake, sidebar={}, last_body=body)
+    assert only_row(fake).doing == expected
+
+
+def test_doing_last_body_loses_only_leading_marks_not_later_ones(fake):
+    one_untitled(fake, sidebar={}, last_body="**Done** with it")
+    assert only_row(fake).doing == "Done** with it"
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("claude-code · - Fixed the parser", "Fixed the parser"),
+    ("claude-code · ## Summary", "Summary"),
+    ("claude-code · **Done** with it", "Done** with it"),
+])
+def test_doing_program_status_loses_leading_marks(fake, value, expected):
+    one_untitled(fake, sidebar={"program_status": value})
+    assert only_row(fake).doing == expected
+
+
+@pytest.mark.parametrize("value", [
+    "claude-code · · …",  # no letter or digit at all
+    "claude-code · --",
+    "claude-code · - Working",  # the generic word once its mark is gone
+    "claude-code · ** working",
+])
+def test_doing_program_status_of_only_marks_or_the_generic_word_says_nothing(fake, value):
+    one_untitled(fake, sidebar={"program_status": value})
+    assert only_row(fake).doing == "Done with the parser"
+
+
+def test_doing_marks_dropped_only_from_fallback_texts_not_from_titles(fake):
+    # A title keeps clean_title's own rule; the doing text never starts with `-`.
+    one_untitled(fake, title="✳ Fix the parser")
+    assert only_row(fake).doing == "Fix the parser"
+
+
+def test_sidebar_read_once_for_the_legacy_correction_and_the_doing(fake):
+    # A cmux without `agentLifecycle`: the state correction and the "doing"
+    # fallback both need the sidebar, for the row and for its one session.
+    one_untitled(fake, state=NEEDS_INPUT, lifecycle=None,
+                 sidebar={"claude_code": "Running", "program_status": PROGRAM_STATUS})
+    row = only_row(fake)
+    assert (row.state, row.doing) == ("running", "Parser fix ready for review")
+    assert [(s.state, s.doing) for s in row.sessions] == [("running", "Parser fix ready for review")]
+    assert fake.calls["sidebar_status"] == ["workspace:W1"]
+
+
+def test_sidebar_read_once_per_workspace_and_only_where_needed(fake):
+    for name in ("alpha", "bravo", "charlie"):
+        proj(fake, name)
+    fake.workspaces = [
+        ws("alpha", "W1", surf("S1", UNTITLED)),
+        ws("bravo", "W2", surf("S2", "Titled work")),
+        ws("charlie", "W3", surf("S3", UNTITLED)),
+    ]
+    fake.sessions = [
+        sess("a", "W1", fake.root / "alpha", state=NEEDS_INPUT, surface="S1", lifecycle="needsInput"),
+        sess("b", "W2", fake.root / "bravo", state=NEEDS_INPUT, surface="S2", lifecycle="needsInput"),
+        sess("c", "W3", fake.root / "charlie", state=NEEDS_INPUT, surface="S3", lifecycle=None),
+    ]
+    fake.sidebar = {
+        "workspace:W1": {"claude_code": "Running", "program_status": "claude-code · Alpha work"},
+        "workspace:W2": {"claude_code": "Running", "program_status": "claude-code · Bravo work"},
+        "workspace:W3": {"claude_code": "Running", "program_status": "claude-code · Charlie work"},
+    }
+    rows, _ = board.build_board(NOW)
+    assert sorted((r.project, r.state, r.doing) for r in rows) == [
+        ("alpha", "needs_input", "Alpha work"),
+        ("bravo", "needs_input", "Titled work"),
+        ("charlie", "running", "Charlie work"),
+    ]
+    assert sorted(fake.calls["sidebar_status"]) == ["workspace:W1", "workspace:W3"]
+
+
+def test_doing_fallback_reaches_the_json_through_the_existing_fields(fake):
+    one_untitled(fake)
+    out = json.loads(status_cli.to_json(*board.build_board(NOW), set(), NOW))
+    assert out["rows"][0]["doing"] == "Parser fix ready for review"
+    assert out["rows"][0]["sessions"][0]["doing"] == "Parser fix ready for review"

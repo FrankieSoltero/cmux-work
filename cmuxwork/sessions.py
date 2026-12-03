@@ -1,4 +1,5 @@
 """Live Claude sessions and their state, from cmux's records and the process table."""
+import base64
 import json
 import math
 import os
@@ -17,6 +18,13 @@ STORE_FILE = "claude-hook-sessions.json"
 EVENTS_FILE = "events.jsonl"
 EVENTS_TAIL_BYTES = 4 * 1024 * 1024
 EVENT_ID_PREFIX = "claude-"
+# cmux 0.65.2 writes an event's session id as
+# `cmux-feed-v1:<base64 of the agent name>:<base64 of the session id>`
+# instead of `claude-<session id>`. See `_claude_session_id`.
+FEED_ID_PREFIX = "cmux-feed-v1"
+FEED_ID_SEPARATOR = ":"
+FEED_ID_PARTS = 3
+CLAUDE_AGENT = "claude"
 
 # Hook events whose effect does not depend on the current state.
 EVENT_STATES = {
@@ -26,13 +34,28 @@ EVENT_STATES = {
     "agent.hook.PermissionRequest": NEEDS_INPUT,
 }
 
-# cmux logs each permission request twice under the same name: with
-# `payload.phase` "received" when the dialog appears, and again with "completed"
-# (plus a `result`) when its own hook stops waiting, about 120 s later, whether
-# or not the dialog was answered. Only the first means the session is waiting
-# on the user; an event without a `phase` (older writers) counts as received.
-PERMISSION_REQUEST_EVENT = "agent.hook.PermissionRequest"
-PERMISSION_RECEIVED_PHASE = "received"
+# cmux logs every hook event twice under the same name: with `payload.phase`
+# "received" when the hook fires, and again with "completed" when its own hook
+# ends (for most hooks in the same second; for a permission request about
+# 120 s later, whether or not the dialog was answered). Only the first report
+# is the event; an event without a `phase` (older writers) counts as received.
+PHASE_KEY = "phase"
+RECEIVED_PHASE = "received"
+
+# cmux 0.65.2 keeps its own record of each session's state in the store entry's
+# `agentLifecycle`. The two values that say the session is running or waits on
+# the user decide the session's state; any other value (`idle`,
+# `backgroundWorkPending`) leaves the state the events gave. See `load_sessions`.
+LIFECYCLE_KEY = "agentLifecycle"
+LIFECYCLE_RUNNING = "running"
+LIFECYCLE_NEEDS_INPUT = "needsInput"
+LIFECYCLE_STATES = {
+    LIFECYCLE_RUNNING: RUNNING,
+    LIFECYCLE_NEEDS_INPUT: NEEDS_INPUT,
+}
+# The text of the last message cmux showed for the session (a notification, or
+# the start of the message that ended a turn); absent until a turn has ended.
+LAST_BODY_KEY = "lastBody"
 
 PS_ARGV = ["ps", "-Ao", "pid=,ppid=,pgid=,tpgid=,etime=,tty=,command="]
 TOOL_SHELL_MARKER = "/.claude/shell-snapshots/"
@@ -57,6 +80,15 @@ class Session:
     # None when the store has no usable value. See `_started_at`. Defaulted
     # so callers that predate it still work.
     started_at: float | None = None
+    # cmux's own record of the session's state (the store's `agentLifecycle`)
+    # when it is a string, else None (a cmux that writes no `agentLifecycle`).
+    # When it is a string, `state` already takes it into account and the
+    # board's sidebar correction does not apply. Defaulted like `started_at`.
+    lifecycle: str | None = None
+    # The store's `lastBody` when it is a string with a non-blank character,
+    # else None; kept as written. The board shows its first line as what the
+    # session is doing when nothing better says so. Defaulted like `started_at`.
+    last_body: str | None = None
 
 
 @dataclass(frozen=True)
@@ -266,18 +298,24 @@ def _parse_event(line: str) -> tuple[str, str, float, dict] | None:
     return session_id, name, occurred_at, payload
 
 
+def _is_first_report(payload: dict) -> bool:
+    """Whether an event's payload is the hook's first report, not cmux closing it out.
+
+    Any phase other than "received" (including a value of the wrong type) is
+    cmux's second record of an event already counted.
+    """
+    phase = payload.get(PHASE_KEY, RECEIVED_PHASE)
+    return isinstance(phase, str) and phase == RECEIVED_PHASE
+
+
 def _next_state(state: str, name: str, payload: dict) -> str | None:
     """The state after event `name`, or None when the event has no effect."""
+    if not _is_first_report(payload):
+        return None
     if name == "agent.hook.Notification":
         # Claude's idle reminder is also a Notification; only a running
         # session is blocked by one.
         return NEEDS_INPUT if state in (RUNNING, NEEDS_INPUT) else None
-    if name == PERMISSION_REQUEST_EVENT:
-        # Any phase other than "received" (including a value of the wrong
-        # type) is cmux closing out an earlier request, not a new block.
-        phase = payload.get("phase", PERMISSION_RECEIVED_PHASE)
-        if not (isinstance(phase, str) and phase == PERMISSION_RECEIVED_PHASE):
-            return None
     return EVENT_STATES.get(name)
 
 
@@ -285,21 +323,66 @@ def _next_state(state: str, name: str, payload: dict) -> str | None:
 # exactly as load_sessions does instead of keeping a copy of the rules.
 parse_event = _parse_event
 next_state = _next_state
+is_first_report = _is_first_report
+
+
+def _decode_feed_part(text: str) -> str | None:
+    """One base64 part of a `cmux-feed-v1` event id as text, or None.
+
+    The part is standard base64 whose `=` padding may be there or not. It is
+    untrusted file content: anything that is not base64 of UTF-8 text gives
+    None, never an exception.
+    """
+    unpadded = text.rstrip("=")
+    if not unpadded:
+        return None
+    try:
+        raw = base64.b64decode(unpadded + "=" * (-len(unpadded) % 4), validate=True)
+        # binascii.Error (not base64), UnicodeDecodeError (not UTF-8) and
+        # the ValueError for non-ASCII text are all ValueErrors.
+        return raw.decode("utf-8")
+    except ValueError:
+        return None
+
+
+def _claude_session_id(event_id: str) -> str | None:
+    """The Claude session id an event's `payload.session_id` names, or None.
+
+    Up to cmux 0.64.4 the event id is `claude-<id>`; cmux 0.65.2 writes
+    `cmux-feed-v1:<base64 "claude">:<base64 id>`. A log that spans the update
+    holds both forms for the same session. Another agent's id (`codex-<id>`,
+    or another agent name in the feed form), a bare id and a malformed one
+    give None. Whether the session is in the store is not checked here.
+    """
+    if event_id.startswith(EVENT_ID_PREFIX):
+        return event_id.removeprefix(EVENT_ID_PREFIX)
+    parts = event_id.split(FEED_ID_SEPARATOR, FEED_ID_PARTS)
+    if len(parts) != FEED_ID_PARTS or parts[0] != FEED_ID_PREFIX:
+        return None
+    if _decode_feed_part(parts[1]) != CLAUDE_AGENT:
+        return None
+    return _decode_feed_part(parts[2])
 
 
 def _store_session_id(event_id: str, known: dict[str, object]) -> str | None:
     """The store sessionId an event's `payload.session_id` refers to, if any.
 
-    cmux writes Claude hook events with the store's sessionId prefixed by
-    `claude-`; the bare id is accepted too. Any other prefix is another agent.
+    The event id is the store's sessionId itself, or names a Claude session
+    in either form cmux writes (see `_claude_session_id`) whose id is a key
+    of `known`. Any other id is another agent's or a session cmux no longer
+    keeps.
     """
     if event_id in known:
         return event_id
-    if event_id.startswith(EVENT_ID_PREFIX):
-        bare = event_id.removeprefix(EVENT_ID_PREFIX)
-        if bare in known:
-            return bare
+    claude_id = _claude_session_id(event_id)
+    if claude_id is not None and claude_id in known:
+        return claude_id
     return None
+
+
+# Public name for the event id rule, so the work history counts a Claude
+# session that has ended under one id whichever form cmux wrote it in.
+claude_session_id = _claude_session_id
 
 
 def _session_folder(entry: dict) -> str | None:
@@ -321,12 +404,28 @@ def _session_folder(entry: dict) -> str | None:
     return cwd if isinstance(cwd, str) else None
 
 
+def _lifecycle(entry: dict) -> str | None:
+    """The store entry's `agentLifecycle` when it is a string, else None."""
+    value = entry.get(LIFECYCLE_KEY)
+    return value if isinstance(value, str) else None
+
+
+def _last_body(entry: dict) -> str | None:
+    """The store entry's `lastBody` when it is a string with a non-blank character, else None."""
+    value = entry.get(LAST_BODY_KEY)
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def load_sessions() -> list[Session]:
     """Live Claude sessions cmux knows about, each with its current state.
 
     A session is listed when it is in cmux's store with a known folder (see
     `_session_folder`) and its pid (if recorded) is alive. Its state starts as idle at the store's `updatedAt` and follows
-    each of its events in file order. Missing records mean no sessions.
+    each of its events in file order. Then cmux's own record decides where it
+    says the session is running or waits on the user (`LIFECYCLE_STATES`):
+    the events can be out of the log's tail, and an answered prompt leaves no
+    event that ends the wait. The time of the last event is kept either way.
+    Missing records mean no sessions.
     """
     root = cmuxterm_dir()
     store = _read_store(root / STORE_FILE)
@@ -363,6 +462,7 @@ def load_sessions() -> list[Session]:
         if pid is not None and (not isinstance(pid, int) or not pid_alive(pid)):
             continue
         surface_id = entry.get("surfaceId")
+        lifecycle = _lifecycle(entry)
         result.append(
             Session(
                 session_id=session_id,
@@ -370,9 +470,11 @@ def load_sessions() -> list[Session]:
                 surface_id=surface_id if isinstance(surface_id, str) else None,
                 cwd=Path(cwd),
                 pid=pid,
-                state=state,
+                state=LIFECYCLE_STATES.get(lifecycle, state),
                 last_event_at=last_event_at,
                 started_at=_started_at(entry.get("startedAt")),
+                lifecycle=lifecycle,
+                last_body=_last_body(entry),
             )
         )
     return result

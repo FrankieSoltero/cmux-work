@@ -15,7 +15,10 @@ from cmuxwork import config
 TREE_ARGS = ["--id-format", "both", "tree", "--all", "--json"]
 # Global options that take a value and come before the subcommand.
 _GLOBAL_VALUE_OPTIONS = {"--id-format"}
-_BARE_PROGRAMS = {"claude", "zsh", "bash", "fish"}
+# Titles that name only the program, compared in lower case. Claude Code titles
+# its pane `Claude Code` until a person types a prompt, so a session driven
+# only by messages from another session keeps that title.
+_BARE_PROGRAMS = {"claude", "claude code", "zsh", "bash", "fish"}
 _PATH_PREFIXES = ("~", "/", "…")
 # cmux 0.65.2 answers `new-workspace` and `new-split` before `tree` lists what
 # they made (seen live: listed 0.04 s to 0.23 s later), so both poll the tree.
@@ -291,6 +294,16 @@ def sidebar_status(workspace_ref: str) -> dict[str, str]:
     return statuses
 
 
+def strip_leading_marks(text: str) -> str:
+    """`text` from its first letter or digit on; empty when it has none.
+
+    Drops a title's spinner glyph and the Markdown marks (`- `, `## `, `**`)
+    that free text often starts with. Marks later in the text are kept.
+    """
+    start = next((index for index, char in enumerate(text) if char.isalnum()), len(text))
+    return text[start:]
+
+
 def clean_title(raw: str | None) -> str | None:
     """A surface title fit to show as a session name, or None if it says nothing."""
     if raw is None or not raw.strip():
@@ -298,8 +311,7 @@ def clean_title(raw: str | None) -> str | None:
     title = raw.strip()
     if title.startswith(_PATH_PREFIXES):
         return None
-    start = next((index for index, char in enumerate(title) if char.isalnum()), len(title))
-    title = title[start:].strip()
+    title = strip_leading_marks(title).strip()
     if not title or title.lower() in _BARE_PROGRAMS:
         return None
     return title

@@ -887,3 +887,149 @@ command again. Not changed by this fix.
 `'<name>' is now an alias for 'cmux workspace <verb>'` on stderr and still
 exit 0. Harmless today: `cmux.run` reads stderr only on a non-zero exit. The
 notice says the old names keep working; `CMUX_QUIET=1` silences it.
+
+## 2026-12-03 — cmux 0.65.2 writes event session ids in a new form
+
+### Defect: every session read `idle` and the dashboard stopped updating
+
+**What happened.** After cmux went from 0.64.4 to 0.65.2, `work-status`
+showed every session as `idle`, including ones that were busy, and the
+dashboard's Activity and Sessions panels stopped changing. Nothing failed
+or printed an error.
+
+**Cause.** `load_sessions` ties an event in `events.jsonl` to a session in
+`claude-hook-sessions.json` through `payload.session_id`.
+`sessions._store_session_id` accepted only the bare store id or
+`claude-<id>`, the form cmux wrote up to 0.64.4. cmux 0.65.2 writes
+`cmux-feed-v1:<base64 agent name>:<base64 session id>` (see
+`Docs/cmux-facts.md`), so no event matched any session: each stayed at its
+starting state `idle`, and `history.build_activity` put no event in a lane
+and, as the id did not start with `claude-`, skipped it as another agent's.
+No test saw it, because every fixture used the 0.64.4 form.
+
+**Fix.** `sessions._claude_session_id` reads the Claude session id from
+either form (base64 padding optional; any other agent, or a malformed id,
+gives None without raising), and `_store_session_id` uses it, so
+`load_sessions` and `history.build_activity` share one rule. A Claude
+session that has ended is keyed in the history by its bare id, so a log
+spanning the update counts it once. Pinned by
+`test_feed_events_set_the_session_state`,
+`test_log_spanning_the_cmux_update_is_one_session`,
+`test_feed_ids_belong_to_their_lane` and
+`test_log_spanning_the_cmux_update_is_one_lane_and_one_session`.
+
+**What to do instead.** A cmux update can change the shape of the files
+this project reads (`events.jsonl`, `claude-hook-sessions.json`), not only
+its commands. Every session reading `idle` at once is the sign that events
+no longer match the store: after a cmux update, check that a busy session
+reads `running`, and compare a fresh `payload.session_id` with the store's
+keys before trusting the board.
+
+## 2026-12-03 — the status dashboard checked against cmux 0.65.2
+
+A read-only check of the live machine (cmux 0.65.2, Claude Code 2.1.335)
+before publication found three faults. The facts behind them are in
+`Docs/cmux-facts.md`, "Later observations (2026-12-03, status dashboard
+check)".
+
+### Defect: a session blocked on a permission prompt was shown as running
+
+**What happened.** One project's only session had waited on a permission
+prompt for 30 minutes. The board showed it `running`, the dashboard said
+"Nothing needs you", and `cmux-work watch` never printed `needs-input` for
+the project, so the Home master was never told.
+
+**Cause.** `board._workspace_row` turned a `needs_input` session into
+`running` whenever it was the workspace's only session and the sidebar said
+`claude_code=Running`, a rule written for cmux 0.64.4. On cmux 0.65.2 the
+sidebar showed that label for this session while it was blocked on the
+prompt. The session's events were inside the log tail, so the events gave
+`needs_input` and only this rule turned it into `running`. At the time of the
+check its store entry said `agentLifecycle: needsInput`.
+
+A second, separate weakness, not what hit this session: the board's state
+came from the last 4 MB of `events.jsonl` alone, which on 0.65.2 covers about
+40 minutes. A session blocked longer ago than that has no event in the tail
+and reads `idle`. The same fix closes it, on the inference (not observed)
+that the store entry of such a session still says `needsInput`.
+
+**Fix.** `sessions.load_sessions` reads `agentLifecycle` into
+`Session.lifecycle`: `needsInput` makes the session `needs_input` and
+`running` makes it `running`, whatever the events said; any other value, a
+value that is not a string, or no value leaves the state the events gave. The
+time of the last event is kept. The board's sidebar correction now applies
+only to a session with no `lifecycle` (a cmux that writes no
+`agentLifecycle`). Pinned by
+`test_lifecycle_needs_input_wins_over_the_events`,
+`test_lifecycle_session_needing_input_is_not_turned_running_by_the_sidebar`
+and, end to end through the real board,
+`test_blocked_session_the_sidebar_calls_running_is_needs_input` in
+`tests/test_watch.py`.
+
+**What to do instead.** Prefer cmux's own record of a session's state to a
+state rebuilt from a log tail or a display label. A label in the sidebar is
+for people; its meaning can change in any cmux update. After a cmux update,
+leave one session waiting on a prompt and check that the board says
+`needs_input` for it.
+
+### Defect: today's tool calls and prompts were counted twice
+
+**What happened.** The dashboard's Today line showed 3,306 tool calls where
+about 1,650 had happened, and the Activity lanes counted each tool call twice.
+
+**Cause.** cmux logs every hook event twice under the same name, once with
+`payload.phase` `"received"` and once with `"completed"` when its own hook
+ends. `sessions._next_state` already ignored the `completed` record of a
+`PermissionRequest`, but only that one hook. `history.build_activity` counted
+every `agent.hook.PreToolUse` and `agent.hook.UserPromptSubmit` line, both
+halves of each pair. The state rule had the same gap, though no live session
+was seen to hit it: given a log in which a `completed` `PreToolUse` follows a
+`Notification`, the old `_next_state` would turn a blocked session back to
+`running`.
+
+**Fix.** One rule, `sessions.is_first_report`: an event whose `phase` is
+present and is not the string `"received"` has no effect, for every hook; an
+event without a `phase` counts as before. `_next_state` applies it to every
+event, and `build_activity` counts a tool call or prompt, in the totals and
+in a lane, only on its first report. Pinned by
+`test_completed_event_of_any_hook_has_no_effect`,
+`test_completed_pretooluse_after_a_notification_still_needs_input`,
+`test_received_and_completed_tool_calls_and_prompts_are_counted_once` and
+`test_mixed_log_keeps_its_other_figures`.
+
+**What to do instead.** When one event type turns out to be logged twice,
+check every other type of the same log for the same pattern before fixing the
+one that was noticed. A count that is almost exactly double the expected one
+is the sign.
+
+### Defect: the "doing" column read `Claude Code` for most sessions
+
+**What happened.** For 6 of 7 project sessions the board's "doing" column,
+and the workspace descriptions written from it, said `Claude Code` instead of
+what the session was working on.
+
+**Cause.** The column showed only the pane title. Claude Code writes a
+generated pane title only after a person types a prompt; a session driven
+only by messages from another session (the Home master's way of working)
+keeps the title `Claude Code`. `cmux.clean_title` passed that title through
+as if it said something.
+
+**Fix.** `cmux.clean_title` treats `Claude Code` (any letter case) as a title
+that says nothing. `board._doing` then takes the first source that says
+something: the pane title; for a workspace with one session, the sidebar's
+`program_status` text without its program name (unless it is the generic
+`Working`); the first non-blank line of the session's `lastBody` from the
+store. A workspace's sidebar is read at most once per board, and only when
+the state correction or the fallback needs it. The two fallback texts are
+free text that often starts with Markdown marks (`- `, `## `), so their
+leading characters up to the first letter or digit are dropped, as
+`clean_title` does for a title; a description passed after `--description`
+then never starts with `-`. The text reaches the table,
+`--json` and the workspace descriptions through the existing `doing` fields.
+Pinned by `test_title_claude_code_says_nothing`,
+`test_doing_program_status_comes_second`, `test_doing_last_body_comes_third`
+and `test_sidebar_read_once_per_workspace_and_only_where_needed`.
+
+**What to do instead.** Check a display column against sessions started the
+way they are really started (here, by another session's messages), not only
+against panes a person has typed in.

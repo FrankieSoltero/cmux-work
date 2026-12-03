@@ -22,6 +22,9 @@ from cmuxwork.cmux import CmuxError
 
 NOW = 1_800_000_000.0
 DAY = 86400.0
+YELLOW = status_cli._YELLOW
+BLUE = status_cli._BLUE
+RESET = status_cli._RESET
 COLUMNS = ["Project", "State", "Doing", "Last active", "Branch", "Handoff", "Flags"]
 LEGEND = (
     "stale        idle for more than 3 days\n"
@@ -215,13 +218,28 @@ def test_colour_state_and_flags_cells_only():
     rows = [row("a", state="needs_input", flags=("stale",)), row("b", state="running"),
             row("c", state="idle")]
     text = status_cli.render(rows, [], NOW, color=True, watching=False)
-    assert "\x1b[33mneeds input\x1b[0m" in text
-    assert "\x1b[34mrunning\x1b[0m" in text
-    assert "\x1b[33mstale\x1b[0m" in text
-    assert "\x1b[33mnone" not in text
+    assert f"{YELLOW}needs input{RESET}" in text
+    assert f"{BLUE}running{RESET}" in text
+    assert f"{YELLOW}stale{RESET}" in text
+    assert f"{YELLOW}none" not in text
     plain = status_cli.render(rows, [], NOW, color=False, watching=False)
     # Padding is computed from the uncoloured text.
-    assert re.sub(r"\x1b\[\d+m", "", text) == plain
+    assert visible(text) == plain
+
+
+def test_no_theme_colour_in_a_coloured_board():
+    rows = [row("a", state="needs_input", flags=("stale",)), row("b", state="running"),
+            row("c", state="idle")]
+    for watching in (False, True):
+        for width in (40, None):
+            text = status_cli.render(rows, [parked_row()], NOW, color=True, watching=watching,
+                                     width=width)
+            sequences = re.findall(r"\x1b\[[0-9;]*m", text)
+            assert text.count("\x1b") == len(sequences)
+            assert set(sequences) == {YELLOW, BLUE, RESET}
+            for sequence in (YELLOW, BLUE):
+                match = re.fullmatch(r"\x1b\[38;5;(\d+)m", sequence)
+                assert match and 16 <= int(match[1]) <= 255, repr(sequence)
 
 
 def test_render_without_colour_has_no_escape():
@@ -431,7 +449,7 @@ def test_colour_on_a_tty(driver, monkeypatch):
     monkeypatch.setattr("sys.stdout", stdout)
     driver.results = [([row(state="needs_input")], [])]
     assert status_cli.main([]) == 0
-    assert "\x1b[33mneeds input\x1b[0m" in stdout.getvalue()
+    assert f"{YELLOW}needs input{RESET}" in stdout.getvalue()
 
 
 @pytest.mark.parametrize("argv", [["--bogus"], ["--no-sync"], ["--watch", "--no-sync"],
@@ -446,7 +464,7 @@ def test_unknown_flag(driver, capsys, argv):
 # --- non-printable characters in external text ------------------------------------
 
 DIRTY = ["\x1b", "\x07", "\r", "\n", "\t", "\x00", " "]
-OWN_COLOURS = ("\x1b[33m", "\x1b[34m", "\x1b[0m")
+OWN_COLOURS = (YELLOW, BLUE, RESET)
 
 
 @pytest.mark.parametrize("raw, expected", [
@@ -924,10 +942,10 @@ GOLDEN_PARKED = [parked_row("zeta", parked_at=NOW - 720, handoff_at=NOW - 3600, 
 GOLDEN = (
     "Project       State        Doing                                     Last active  "
     "Branch                                   Handoff     Flags\n"
-    "alpha         \x1b[33mneeds input\x1b[0m  Write the quarterly report for the fina…  "
+    f"alpha         {YELLOW}needs input{RESET}  Write the quarterly report for the fina…  "
     "2 min ago    feature/long-branch-name +3 uncommitted  2 days old  "
-    "\x1b[33mstale, stuck shell 1d 2h\x1b[0m\n"
-    "beta-project  \x1b[34mrunning\x1b[0m      —                                         "
+    f"{YELLOW}stale, stuck shell 1d 2h{RESET}\n"
+    f"beta-project  {BLUE}running{RESET}      —                                         "
     "now          —                                        none        none\n"
     "\n"
     "Parked\n"
@@ -1025,7 +1043,7 @@ def example(**overrides) -> list[Row]:
 
 
 def visible(line: str) -> str:
-    return re.sub(r"\x1b\[\d+m", "", line)
+    return re.sub(r"\x1b\[[0-9;]*m", "", line)
 
 
 def fitted(rows, width, parked=(), *, color=False, watching=False) -> str:
@@ -1197,8 +1215,8 @@ def test_fit_colour_cut_keeps_reset():
     line = next(l for l in table if l.startswith("alpha"))
     assert len(visible(line)) == 60
     assert visible(line).endswith("  stale, stu…")
-    assert "\x1b[33mneeds input\x1b[0m" in line
-    assert line.endswith("\x1b[33mstale, stu…\x1b[0m")
+    assert f"{YELLOW}needs input{RESET}" in line
+    assert line.endswith(f"{YELLOW}stale, stu…{RESET}")
     assert all(len(visible(l)) <= 60 for l in table)
 
 

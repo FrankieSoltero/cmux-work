@@ -13,9 +13,11 @@ DEFAULT_WIDTH = 100
 EMPTY = "No projects open."
 
 _BOLD = "\x1b[1m"
-_DIM = "\x1b[90m"
-# Bright red: the flags in Needs you.
-_RED = "\x1b[91m"
+# Fixed xterm 256-colour palette entries, readable on black and on white, as
+# status_cli's colours are. A mid grey (#808080) for the dim text.
+_DIM = "\x1b[38;5;244m"
+# Red (#ff0000): the flags in Needs you.
+_RED = "\x1b[38;5;196m"
 _TITLE = "work-status"
 _REFRESH = "updated {clock} · refreshes every {seconds} s"
 _INDENT = " "

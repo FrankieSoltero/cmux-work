@@ -35,8 +35,12 @@ MIN_WIDTH = 30       # a narrower terminal is treated as this wide
 ELLIPSIS = "…"
 NARROW_NOTE = "narrow view: {names} hidden"
 
-_YELLOW = "\x1b[33m"
-_BLUE = "\x1b[34m"
+# Colours are fixed entries of the xterm 256-colour palette, not the theme's
+# 16 colours (30-37, 90-97), whose values each theme sets: each one has a
+# contrast of at least 4.5 on black and 3 on white, so it reads on a dark
+# terminal and on a light one.
+_YELLOW = "\x1b[38;5;136m"  # dark yellow, #af8700
+_BLUE = "\x1b[38;5;33m"  # #0087ff
 _RESET = "\x1b[0m"
 _STATE_COLOURS = {board.NEEDS_INPUT: _YELLOW, board.RUNNING: _BLUE}
 _CLEAR_SCREEN = "\x1b[2J\x1b[H"

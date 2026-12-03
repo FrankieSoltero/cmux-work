@@ -21,6 +21,11 @@ STATE_ORDER: tuple[str, ...] = (NEEDS_INPUT, RUNNING, IDLE, NO_SESSION, OUTSIDE_
 _STALE_STATES = (IDLE, OUTSIDE_CMUX)
 _SIDEBAR_KEY = "claude_code"
 _SIDEBAR_RUNNING = "Running"
+# cmux 0.65.2's sidebar line that says what the session is doing:
+# `program_status=<program> · <text>`. The generic text says nothing.
+_PROGRAM_STATUS_KEY = "program_status"
+_PROGRAM_STATUS_SEPARATOR = " · "
+_GENERIC_PROGRAM_STATUS = "Working"
 # A store entry with no usable `updatedAt` reports 0.0: the time is unknown.
 _UNKNOWN_TIME = 0.0
 
@@ -141,18 +146,85 @@ def _is_stale(state: str, last_active: float | None, now: float) -> bool:
     )
 
 
-def _sidebar_says_running(workspace_ref: str) -> bool:
-    try:
-        status = cmux.sidebar_status(workspace_ref)
-    except cmux.CmuxError:
-        return False
-    return status.get(_SIDEBAR_KEY) == _SIDEBAR_RUNNING
+class _Sidebar:
+    """One workspace's sidebar statuses, read from cmux when first asked for and then kept.
+
+    The board makes one per workspace, so a workspace's sidebar is read at
+    most once per board, and not at all when nothing needs it. A failed read
+    counts as no statuses.
+    """
+
+    def __init__(self, workspace_ref: str):
+        self._ref = workspace_ref
+        self._status: dict[str, str] | None = None
+
+    def status(self) -> dict[str, str]:
+        if self._status is None:
+            try:
+                self._status = cmux.sidebar_status(self._ref)
+            except cmux.CmuxError:
+                self._status = {}
+        return self._status
 
 
-def _doing(workspace: cmux.Workspace, session: sessions.Session) -> str | None:
-    """The cleaned title of `session`'s surface, or None when it has none."""
+def _sidebar_says_running(sidebar: _Sidebar) -> bool:
+    return sidebar.status().get(_SIDEBAR_KEY) == _SIDEBAR_RUNNING
+
+
+def _sidebar_doing(sidebar: _Sidebar) -> str | None:
+    """The sidebar's program status without its program name, or None when it says nothing.
+
+    Leading marks are dropped (`cmux.strip_leading_marks`). It says nothing
+    when the line is missing, has no separator, has no letter or digit after
+    it, or only the generic `Working`.
+    """
+    value = sidebar.status().get(_PROGRAM_STATUS_KEY)
+    if value is None:
+        return None
+    _program, separator, text = value.partition(_PROGRAM_STATUS_SEPARATOR)
+    text = cmux.strip_leading_marks(text).strip()
+    if not separator or not text or text.casefold() == _GENERIC_PROGRAM_STATUS.casefold():
+        return None
+    return text
+
+
+def _first_line(text: str | None) -> str | None:
+    """The first line of `text` with a letter or digit, from that character on and stripped.
+
+    None when no line has one: a line of only marks (`---`) says nothing.
+    """
+    if text is None:
+        return None
+    lines = (cmux.strip_leading_marks(line).strip() for line in text.splitlines())
+    return next((line for line in lines if line), None)
+
+
+def _doing(workspace: cmux.Workspace, session: sessions.Session, sidebar: _Sidebar | None) -> str | None:
+    """What `session` is doing: the first of these that says something, else None.
+
+    1. the cleaned title of its surface;
+    2. the sidebar's program status, when `sidebar` is given (only for a
+       workspace holding exactly one session, as the sidebar covers the
+       whole workspace);
+    3. the first line of the last message cmux recorded for the session.
+
+    Sources 2 and 3 are free text that often starts with Markdown marks; the
+    marks are dropped, so the text shows cleanly and, as a workspace
+    description passed after `--description`, never starts with `-`.
+
+    Claude Code titles a pane only after a person types a prompt, so a session
+    driven only by messages from another session has no title that says
+    anything. The sidebar is read only when the title says nothing.
+    """
     surface = next((s for s in workspace.surfaces if s.id == session.surface_id), None)
-    return cmux.clean_title(surface.title) if surface is not None else None
+    title = cmux.clean_title(surface.title) if surface is not None else None
+    if title is not None:
+        return title
+    if sidebar is not None:
+        status = _sidebar_doing(sidebar)
+        if status is not None:
+            return status
+    return _first_line(session.last_body)
 
 
 def _role_rank(role: str) -> int:
@@ -165,7 +237,11 @@ def _role_rank(role: str) -> int:
 
 
 def _session_infos(
-    workspace: cmux.Workspace, ws_sessions: list[sessions.Session], name: str, path: Path
+    workspace: cmux.Workspace,
+    ws_sessions: list[sessions.Session],
+    name: str,
+    path: Path,
+    sidebar: _Sidebar | None,
 ) -> tuple[SessionInfo, ...]:
     """The workspace's sessions by role, ties in the workspace's surface order."""
     surface_order = {surface.id: index for index, surface in enumerate(workspace.surfaces)}
@@ -175,7 +251,7 @@ def _session_infos(
         info = SessionInfo(
             role=role,
             state=session.state,
-            doing=_doing(workspace, session),
+            doing=_doing(workspace, session, sidebar),
             last_active=None if session.last_event_at == _UNKNOWN_TIME else session.last_event_at,
             pid=session.pid,
             session_id=session.session_id,
@@ -229,19 +305,24 @@ def _workspace_row(
     else:
         name, path = _project_of(top.cwd)
 
+    # The sidebar covers the whole workspace, so it can only stand for a
+    # session when the workspace holds exactly one.
+    sidebar = _Sidebar(workspace.ref) if len(ws_sessions) == 1 else None
     if top is None:
         state, doing, last_active = NO_SESSION, None, None
     else:
         state = top.state
-        # The sidebar label covers the whole workspace, so it can only stand
-        # for a session when the workspace holds exactly one.
-        if state == NEEDS_INPUT and len(ws_sessions) == 1 and _sidebar_says_running(workspace.ref):
+        # The sidebar label corrects only a session without cmux's own state
+        # record (`lifecycle` None): cmux 0.65.2 labels a session blocked on a
+        # prompt `Running`, and its recorded state is final.
+        if (state == NEEDS_INPUT and top.lifecycle is None and sidebar is not None
+                and _sidebar_says_running(sidebar)):
             state = RUNNING
-        doing = _doing(workspace, top)
+        doing = _doing(workspace, top, sidebar)
         known = [s.last_event_at for s in ws_sessions if s.last_event_at != _UNKNOWN_TIME]
         last_active = max(known) if known else None
 
-    infos = _session_infos(workspace, ws_sessions, name, path)
+    infos = _session_infos(workspace, ws_sessions, name, path, sidebar)
     if len(infos) == 1:
         # The one session is the row's session, sidebar correction included.
         infos = (replace(infos[0], state=state),)

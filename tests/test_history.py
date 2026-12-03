@@ -3,6 +3,7 @@
 Every test writes synthetic log lines into the private records folder the
 autouse fixture in conftest.py gives each test (`config.cmuxterm_dir()`).
 """
+import base64
 import json
 import os
 import stat
@@ -448,6 +449,81 @@ def test_other_ids_are_in_no_lane_and_counted_only_with_the_claude_prefix(monkey
     assert activity.totals.tool_calls == 1
 
 
+def _feed(session_id: str, agent: str = "claude") -> str:
+    """An event id as cmux 0.65.2 writes it: `cmux-feed-v1:<base64 agent>:<base64 id>`."""
+    def encode(text: str) -> str:
+        return base64.b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")
+    return f"cmux-feed-v1:{encode(agent)}:{encode(session_id)}"
+
+
+def test_feed_ids_belong_to_their_lane():
+    events = [_ev(_feed("a"), PROMPT, B + 10), _ev(_feed("a"), TOOL, B + 20)]
+
+    activity = history.build_activity(events, {"a": B - 900}, B + 150, 1)
+
+    assert _calls(activity, "a") == [1]
+    assert _states(activity, "a") == [sessions.RUNNING]
+
+
+def test_feed_id_of_an_ended_claude_session_is_counted_like_the_claude_prefix(monkeypatch):
+    def totals(ended):
+        events = [_ev(ended, TOOL, B), _ev(ended, PROMPT, B), _ev(ended, PERMISSION, B), _ev(ended, STOP, B + 30)]
+        return _totals(monkeypatch, events)
+
+    new, old = totals(_feed("ended")), totals("claude-ended")
+
+    assert new == old
+    assert (new.tool_calls, new.prompts, new.waited_seconds) == (1, 1, 30.0)
+
+
+def test_feed_id_of_another_agent_is_skipped_like_another_prefix(monkeypatch):
+    def totals(other):
+        events = [_ev(other, TOOL, B), _ev(other, PROMPT, B), _ev(other, PERMISSION, B), _ev(other, STOP, B + 30)]
+        return _totals(monkeypatch, events)
+
+    new, old = totals(_feed("x", agent="codex")), totals("codex-x")
+
+    assert new == old
+    assert (new.tool_calls, new.prompts, new.waited_seconds) == (0, 0, 0.0)
+
+
+@pytest.mark.parametrize("bad", [
+    "cmux-feed-v1:Y2xhdWRl",
+    "cmux-feed-v1:Y2xhdWRl:YQ:YQ",
+    "cmux-feed-v1::YQ",
+    "cmux-feed-v1:Y2xhdWRl:not base64!",
+    "cmux-feed-v1:Y2xhdWRl:__8",  # the URL-safe alphabet, which cmux does not write
+    "cmux-feed-v1:Y2xhdWRl://4",  # \xff\xfe: not UTF-8
+])
+def test_malformed_feed_ids_are_skipped_without_raising(monkeypatch, bad):
+    events = [_ev(bad, TOOL, B), _ev(bad, PROMPT, B), _ev(bad, PERMISSION, B), _ev(bad, STOP, B + 30)]
+
+    totals = _totals(monkeypatch, events)
+
+    assert (totals.tool_calls, totals.prompts, totals.waited_seconds) == (0, 0, 0.0)
+
+
+def test_log_spanning_the_cmux_update_is_one_lane_and_one_session(monkeypatch):
+    monkeypatch.setattr(history, "local_midnight", lambda now: B - 3600)
+    # Before the update cmux wrote `claude-<id>`, after it the feed form.
+    events = [
+        _ev("claude-a", TOOL, B + 10),
+        _ev("claude-a", PERMISSION, B + 20),
+        _ev(_feed("a"), TOOL, B + 50),
+        _ev("claude-ended", PERMISSION, B + 60),
+        _ev(_feed("ended"), STOP, B + 90),
+    ]
+
+    activity = history.build_activity(events, {"a": B - 900}, B + 150, 1)
+
+    assert list(activity.lanes) == ["a"]
+    assert _calls(activity, "a") == [2]
+    assert _states(activity, "a") == [sessions.RUNNING]
+    assert activity.totals.tool_calls == 2
+    # Each session's wait closes on its own later event in the other form.
+    assert activity.totals.waited_seconds == 30.0 + 30.0
+
+
 def test_state_rules_are_next_state_applied_in_order():
     events = [
         _ev("claude-a", TOOL, B - 600),  # running
@@ -683,6 +759,100 @@ def test_wait_sums_and_longest(monkeypatch):
 
     assert totals.waited_seconds == 40.0 + 90.0 + 10.0
     assert totals.longest_wait_seconds == 90.0
+
+
+# --- each hook event is logged twice -----------------------------------------------------------------
+# cmux logs every hook event under the same name with `phase` "received", then
+# again with "completed" when its own hook ends. Only the first report is a
+# tool call or a prompt; a line without a phase counts as before.
+
+
+def _twice(session_id: str, name: str, at: float, closed_at: float | None = None) -> list[Event]:
+    """One hook event as cmux 0.65.2 logs it: received, then completed."""
+    return [_ev(session_id, name, at, phase="received"),
+            _ev(session_id, name, at if closed_at is None else closed_at, phase="completed")]
+
+
+def test_received_and_completed_tool_calls_and_prompts_are_counted_once(monkeypatch):
+    events = [
+        *_twice("claude-a", PROMPT, B + 10),
+        *_twice("claude-a", TOOL, B + 20),
+        *_twice("claude-a", TOOL, B + 30, closed_at=B + 330),  # closed in the next cell
+        *_twice("claude-ended", PROMPT, B + 40),
+        *_twice("claude-ended", TOOL, B + 50),
+        *_twice("claude-a", STOP, B + 60),
+    ]
+    monkeypatch.setattr(history, "local_midnight", lambda moment: B - 3600)
+
+    activity = history.build_activity(events, {"a": B - 900}, B + 450, 2)
+
+    assert (activity.totals.tool_calls, activity.totals.prompts) == (3, 2)
+    assert _calls(activity, "a") == [2, 0]
+
+
+@pytest.mark.parametrize("phase", ["completed", "Received", "", None, 5, ["received"]])
+def test_tool_call_or_prompt_reported_with_any_other_phase_is_not_counted(monkeypatch, phase):
+    events = [_ev("claude-a", TOOL, B, phase=phase), _ev("claude-a", PROMPT, B, phase=phase)]
+    monkeypatch.setattr(history, "local_midnight", lambda moment: B - 3600)
+
+    activity = history.build_activity(events, {"a": B - 900}, B + 150, 1)
+
+    assert (activity.totals.tool_calls, activity.totals.prompts) == (0, 0)
+    assert _calls(activity, "a") == [0]
+
+
+def test_lines_without_a_phase_are_still_counted(monkeypatch):
+    events = [_ev("claude-a", PROMPT, B), _ev("claude-a", TOOL, B + 10), _ev("claude-a", TOOL, B + 20)]
+    monkeypatch.setattr(history, "local_midnight", lambda moment: B - 3600)
+
+    activity = history.build_activity(events, {"a": B - 900}, B + 150, 1)
+
+    assert (activity.totals.tool_calls, activity.totals.prompts) == (2, 1)
+    assert _calls(activity, "a") == [2]
+
+
+def test_mixed_log_keeps_its_other_figures(monkeypatch):
+    # Older lines without a phase, then lines that come in pairs. Adding the
+    # "completed" half of each pair changes nothing at all.
+    received = [
+        _ev("claude-a", PROMPT, B),
+        _ev("claude-a", TOOL, B + 10),
+        _ev("claude-a", PERMISSION, B + 20),
+        _ev("claude-a", TOOL, B + 80, phase="received"),
+        _ev("claude-a", NOTIFICATION, B + 90, phase="received"),
+        _ev("claude-a", STOP, B + 320, phase="received"),
+        _ev("claude-b", PROMPT, B + 330, phase="received"),
+    ]
+    paired = received[:3] + [
+        received[3], _ev("claude-a", TOOL, B + 85, phase="completed"),
+        received[4], _ev("claude-a", NOTIFICATION, B + 90, phase="completed"),
+        received[5], _ev("claude-a", STOP, B + 320, phase="completed"),
+        received[6], _ev("claude-b", PROMPT, B + 330, phase="completed"),
+    ]
+    started = {"a": B - 900, "b": B - 900}
+    monkeypatch.setattr(history, "local_midnight", lambda moment: B - 3600)
+
+    activity = history.build_activity(paired, started, B + 450, 2)
+
+    assert activity == history.build_activity(received, started, B + 450, 2)
+    assert (activity.totals.tool_calls, activity.totals.prompts) == (2, 2)
+    # Waits: B+20..B+80 (permission), then B+90..B+320 (notification).
+    assert (activity.totals.waited_seconds, activity.totals.longest_wait_seconds) == (290.0, 230.0)
+    assert _states(activity, "a") == [sessions.NEEDS_INPUT, sessions.IDLE]
+    assert _states(activity, "b") == [sessions.IDLE, sessions.RUNNING]
+
+
+def test_poll_of_a_paired_log_counts_each_tool_call_once():
+    _current().write_text(
+        _line("claude-a", 1, phase="received") + _line("claude-a", 1, phase="completed")
+        + _line("claude-a", 2, phase="received") + _line("claude-a", 2, phase="completed")
+    )
+    at = datetime(2026, 11, 30, 10, 0, 1, tzinfo=timezone.utc).timestamp()
+
+    activity = history.Reader().activity({"a": None}, at + 60, 1)
+
+    assert activity.lanes["a"] == (history.Cell(sessions.RUNNING, 2),)
+    assert activity.totals.tool_calls == 2
 
 
 # --- awkward input ---------------------------------------------------------------------------------

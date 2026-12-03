@@ -615,6 +615,17 @@ def test_sidebar_status_from_fixture(monkeypatch):
     assert fake_run.argvs == [["sidebar-state", "--workspace", "workspace:1"]]
 
 
+def test_sidebar_status_from_the_065_fixture(monkeypatch):
+    # cmux 0.65.2: a line that says what the session is doing, and a
+    # `Running` label for a session that waits on a permission prompt.
+    text = (FIXTURES / "sidebar_state_065.txt").read_text()
+    monkeypatch.setattr(cmux, "run", FakeRun(outputs={"sidebar-state": text}))
+    assert cmux.sidebar_status("workspace:1") == {
+        "program_status": "claude-code · Parser fix ready for review; docs merge pending",
+        "claude_code": "Running",
+    }
+
+
 def test_sidebar_no_statuses(monkeypatch):
     text = "tab=X\ncolor=#A04000\nstatus_count=0\nmeta_block_count=0\nlog_count=0\n"
     monkeypatch.setattr(cmux, "run", FakeRun(outputs={"sidebar-state": text}))
@@ -653,6 +664,32 @@ def test_title_empty_or_bare_program(raw):
 
 def test_title_only_glyphs_is_none():
     assert cmux.clean_title("◑ ✳") is None
+
+
+@pytest.mark.parametrize("raw", ["Claude Code", "claude code", "✳ Claude Code", "  CLAUDE CODE  ", "◑ claude Code"])
+def test_title_claude_code_says_nothing(raw):
+    # Claude Code titles a pane only after a person types a prompt; until then
+    # the pane is called `Claude Code`, which says nothing about the work.
+    assert cmux.clean_title(raw) is None
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("- Fixed it", "Fixed it"),
+    ("## **Done** now", "Done** now"),
+    ("✳ 1. Step", "1. Step"),
+    ("--", ""),
+    ("", ""),
+])
+def test_strip_leading_marks_keeps_text_from_the_first_letter_or_digit(raw, expected):
+    assert cmux.strip_leading_marks(raw) == expected
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("Claude Code review", "Claude Code review"),
+    ("✳ Review Claude Code", "Review Claude Code"),
+])
+def test_title_naming_claude_code_among_other_words_is_kept(raw, expected):
+    assert cmux.clean_title(raw) == expected
 
 
 # --- ephemeral launcher ---------------------------------------------------------------------

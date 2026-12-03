@@ -4,6 +4,7 @@ Every test runs against hand-written synthetic fixtures. The real `ps` and
 `lsof` are never run (the autouse fixture replaces both seams with functions
 that fail the test), and the cmux records directory points at a temp dir.
 """
+import base64
 import json
 import shutil
 import subprocess
@@ -277,6 +278,127 @@ def test_fixture_uses_prefixed_and_bare_ids():
     assert '"session_id": "claude-sess-' in text
     assert '"session_id": "sess-nopid"' in text
     assert '"session_id": "codex-sess-store-only"' in text
+
+
+# --- cmux 0.65.2 event ids: `cmux-feed-v1:<base64 agent>:<base64 session id>` ---
+
+# The example from Docs/cmux-facts.md: its parts decode to `claude` and
+# `11111111-2222-4333-8444-555555555555`.
+FEED_EXAMPLE = "cmux-feed-v1:Y2xhdWRl:MTExMTExMTEtMjIyMi00MzMzLTg0NDQtNTU1NTU1NTU1NTU1"
+FEED_EXAMPLE_ID = "11111111-2222-4333-8444-555555555555"
+
+
+def _b64(text: str | bytes, padded: bool = False) -> str:
+    raw = text.encode("utf-8") if isinstance(text, str) else text
+    encoded = base64.b64encode(raw).decode("ascii")
+    return encoded if padded else encoded.rstrip("=")
+
+
+def _feed_id(session_id: str | bytes, agent: str = "claude", padded: bool = False) -> str:
+    return f"cmux-feed-v1:{_b64(agent, padded)}:{_b64(session_id, padded)}"
+
+
+def test_feed_example_names_its_store_session():
+    assert sessions._store_session_id(FEED_EXAMPLE, {FEED_EXAMPLE_ID: None}) == FEED_EXAMPLE_ID
+
+
+@pytest.mark.parametrize("event_id, expected", [
+    ("sess-a", "sess-a"),  # bare id
+    ("claude-sess-a", "sess-a"),  # cmux 0.64.4 form
+    (_feed_id("sess-a"), "sess-a"),  # cmux 0.65.2 form
+    # `sess-ab` needs `==` padding: accepted with it and without it.
+    (_feed_id("sess-ab", padded=True), "sess-ab"),
+    (_feed_id("sess-ab"), "sess-ab"),
+    # `sess-abc` needs one `=`.
+    (_feed_id("sess-abc", padded=True), "sess-abc"),
+    (_feed_id("sess-abc"), "sess-abc"),
+])
+def test_store_session_id_reads_every_form(event_id, expected):
+    known = {"sess-a": None, "sess-ab": None, "sess-abc": None}
+
+    assert sessions._store_session_id(event_id, known) == expected
+
+
+def test_feed_id_of_an_unknown_claude_session_names_no_store_session():
+    assert sessions._store_session_id(_feed_id("sess-gone"), {"sess-a": None}) is None
+    assert sessions.claude_session_id(_feed_id("sess-gone")) == "sess-gone"
+
+
+@pytest.mark.parametrize("agent", ["codex", "Claude", "claude ", "claudex"])
+def test_feed_id_of_another_agent_names_no_session(agent):
+    event_id = _feed_id("sess-a", agent=agent)
+
+    assert sessions._store_session_id(event_id, {"sess-a": None}) is None
+    assert sessions.claude_session_id(event_id) is None
+
+
+@pytest.mark.parametrize("event_id", [
+    f"cmux-feed-v1:{_b64('claude')}",  # two parts
+    f"cmux-feed-v1:{_b64('claude')}:{_b64('sess-a')}:{_b64('sess-a')}",  # four parts
+    f"cmux-feed-v1::{_b64('sess-a')}",  # empty agent part
+    f"cmux-feed-v1:{_b64('claude')}:",  # empty id part
+    f"cmux-feed-v1:{_b64('claude')}:==",  # only padding
+    f":{_b64('claude')}:{_b64('sess-a')}",  # empty version part
+    f"cmux-feed-v2:{_b64('claude')}:{_b64('sess-a')}",  # another version
+    f"cmux-feed-v1:{_b64('claude')}:sess a!",  # not base64
+    f"cmux-feed-v1:{_b64('claude')}:c2Vzcy1h-_",  # URL-safe alphabet
+    f"cmux-feed-v1:{_b64('claude')}:c",  # a length base64 never has
+    f"cmux-feed-v1:{_b64('claude')}:c2Vzé",  # not ASCII
+    f"cmux-feed-v1:{_b64('claude')}:{_b64(bytes([0xff, 0xfe, 0x73]))}",  # not UTF-8
+    f"cmux-feed-v1:{_b64(bytes([0xff, 0xfe]))}:{_b64('sess-a')}",  # agent not UTF-8
+    pytest.param(_feed_id("s" * 1_000_000), id="very-long-id"),
+    pytest.param("cmux-feed-v1:" + ":" * 100_000, id="many-separators"),
+    pytest.param("", id="empty"),
+])
+def test_malformed_feed_id_names_no_session_and_does_not_raise(event_id):
+    assert sessions._store_session_id(event_id, {"sess-a": None}) is None
+
+
+def test_long_feed_id_of_claude_is_still_only_an_unknown_session():
+    # A very long id decodes; it is simply not a store session.
+    assert sessions.claude_session_id(_feed_id("s" * 1_000_000)) == "s" * 1_000_000
+
+
+@pytest.mark.parametrize("event_id", ["sess-a", "codex-sess-a", "xclaude-sess-a", ""])
+def test_claude_session_id_is_none_for_bare_and_other_prefixes(event_id):
+    assert sessions.claude_session_id(event_id) is None
+
+
+def test_claude_session_id_of_the_old_form_is_the_rest_of_the_id():
+    assert sessions.claude_session_id("claude-sess-a") == "sess-a"
+    assert sessions.claude_session_id("claude-") == ""
+
+
+def test_feed_events_set_the_session_state(records):
+    s = _only_store_only_events(
+        records,
+        _event_line("agent.hook.UserPromptSubmit", 5, _feed_id("sess-store-only")),
+        _event_line("agent.hook.PreToolUse", 6, _feed_id("sess-store-only")),
+    )
+
+    assert (s.state, s.last_event_at) == ("running", _at(0) + 66)
+
+
+def test_feed_events_of_another_agent_do_not_change_the_session(records):
+    s = _only_store_only_events(
+        records, _event_line("agent.hook.PreToolUse", 5, _feed_id("sess-store-only", agent="codex"))
+    )
+
+    assert (s.state, s.last_event_at) == ("idle", 1796031234.5)
+
+
+def test_log_spanning_the_cmux_update_is_one_session(records):
+    # Events before the update use `claude-<id>`, those after it the feed form.
+    old, new = "claude-sess-store-only", _feed_id("sess-store-only")
+    (records / "events.jsonl").write_text(
+        _event_line("agent.hook.PreToolUse", 5, old)
+        + _event_line("agent.hook.PermissionRequest", 6, old)
+        + _event_line("agent.hook.UserPromptSubmit", 7, new)
+    )
+
+    loaded = [s for s in sessions.load_sessions() if s.session_id == "sess-store-only"]
+
+    assert [(s.state, s.last_event_at) for s in loaded] == [("running", _at(0) + 67)]
 
 
 def test_missing_store_file(records):
@@ -660,6 +782,198 @@ def test_session_started_at_defaults_to_none():
     # Constructors written before the start time existed keep working.
     session = sessions.Session("sess-x", "WS-0101", None, Path("/synthetic/code/scratch"), None, "idle", 0.0)
     assert session.started_at is None
+
+
+# --- every hook event is logged twice: only the first report counts --------------
+# cmux logs each hook event under the same name with `payload.phase` "received",
+# then again with "completed" when its own hook ends. Only the first is the
+# event; one without a phase (older writers) counts as before.
+
+_HOOK_NAMES = [
+    "agent.hook.UserPromptSubmit", "agent.hook.PreToolUse", "agent.hook.Stop",
+    "agent.hook.Notification", "agent.hook.PermissionRequest",
+]
+
+
+def test_first_report_rule_has_a_public_name_bound_to_the_same_function():
+    assert sessions._is_first_report is sessions.is_first_report
+
+
+@pytest.mark.parametrize("payload, expected", [
+    ({}, True),
+    ({"phase": "received"}, True),
+    ({"phase": "completed"}, False),
+    ({"phase": "Received"}, False),
+    ({"phase": ""}, False),
+    ({"phase": None}, False),
+    ({"phase": 5}, False),
+    ({"phase": ["received"]}, False),
+])
+def test_is_first_report(payload, expected):
+    assert sessions.is_first_report(payload) is expected
+
+
+@pytest.mark.parametrize("name", _HOOK_NAMES)
+def test_completed_event_of_any_hook_has_no_effect(records, name):
+    s = _only_store_only_events(
+        records,
+        _hook_line("agent.hook.PreToolUse", 10, {"phase": "received"}),
+        _hook_line(name, 20, {"phase": "completed"}),
+    )
+    assert (s.state, s.last_event_at) == ("running", _at(10))
+
+
+@pytest.mark.parametrize("name", _HOOK_NAMES)
+def test_received_event_of_any_hook_counts_as_before(records, name):
+    with_phase = _only_store_only_events(
+        records,
+        _hook_line("agent.hook.PreToolUse", 10),
+        _hook_line(name, 20, {"phase": "received"}),
+    )
+    without_phase = _only_store_only_events(
+        records,
+        _hook_line("agent.hook.PreToolUse", 10),
+        _hook_line(name, 20),
+    )
+    assert (with_phase.state, with_phase.last_event_at) == (
+        without_phase.state, without_phase.last_event_at,
+    )
+    assert with_phase.last_event_at == _at(20)
+
+
+def test_completed_pretooluse_after_a_notification_still_needs_input(records):
+    # A case the old rule got wrong (not what the live check saw: there the
+    # Notification was the last event): if cmux closes out the tool call
+    # that asked for permission after the Notification, that record must not
+    # make the session look as if it were running again.
+    s = _only_store_only_events(
+        records,
+        _hook_line("agent.hook.PreToolUse", 10, {"phase": "received"}),
+        _hook_line("agent.hook.Notification", 11, {"phase": "received"}),
+        _hook_line("agent.hook.Notification", 11, {"phase": "completed"}),
+        _hook_line("agent.hook.PreToolUse", 12, {"phase": "completed"}),
+    )
+    assert (s.state, s.last_event_at) == ("needs_input", _at(11))
+
+
+@pytest.mark.parametrize("phase", [5, None, ["received"], ""])
+def test_pretooluse_with_a_phase_of_the_wrong_type_has_no_effect(records, phase):
+    s = _only_store_only_events(
+        records,
+        _hook_line("agent.hook.PreToolUse", 10),
+        _hook_line("agent.hook.Notification", 11),
+        _hook_line("agent.hook.PreToolUse", 12, {"phase": phase}),
+    )
+    assert (s.state, s.last_event_at) == ("needs_input", _at(11))
+
+
+# --- cmux's own record of the session's state (`agentLifecycle`) ----------------
+# cmux 0.65.2 keeps each session's state in its store entry. Where it says the
+# session waits on the user or is running, that decides; anything else leaves
+# the state the events gave.
+
+# The events in the tail, and the state and time they give on their own.
+_TAILS = {
+    "no events": ((), ("idle", STORE_ONLY_UPDATED_AT)),
+    "running": ((_hook_line("agent.hook.PreToolUse", 10),), ("running", _at(10))),
+    "blocked": (
+        (_hook_line("agent.hook.PreToolUse", 10), _hook_line("agent.hook.Notification", 11)),
+        ("needs_input", _at(11)),
+    ),
+    "idle": (
+        (_hook_line("agent.hook.PreToolUse", 10), _hook_line("agent.hook.Stop", 12)),
+        ("idle", _at(12)),
+    ),
+}
+
+
+def _with_lifecycle(records, lifecycle, lines):
+    """sess-store-only with `agentLifecycle` set to `lifecycle` (unset for _ABSENT) and `lines` as events."""
+    path = records / "claude-hook-sessions.json"
+    store = json.loads(path.read_text())
+    if lifecycle is not _ABSENT:
+        store["sessions"]["sess-store-only"]["agentLifecycle"] = lifecycle
+    path.write_text(json.dumps(store))
+    return _only_store_only_events(records, *lines)
+
+
+def test_lifecycle_constants():
+    assert (sessions.LIFECYCLE_RUNNING, sessions.LIFECYCLE_NEEDS_INPUT) == ("running", "needsInput")
+
+
+@pytest.mark.parametrize("tail", list(_TAILS))
+def test_lifecycle_needs_input_wins_over_the_events(records, tail):
+    lines, (_state, at) = _TAILS[tail]
+    s = _with_lifecycle(records, "needsInput", lines)
+    assert (s.state, s.last_event_at, s.lifecycle) == ("needs_input", at, "needsInput")
+
+
+@pytest.mark.parametrize("tail", list(_TAILS))
+def test_lifecycle_running_wins_over_the_events(records, tail):
+    lines, (_state, at) = _TAILS[tail]
+    s = _with_lifecycle(records, "running", lines)
+    assert (s.state, s.last_event_at, s.lifecycle) == ("running", at, "running")
+
+
+@pytest.mark.parametrize("lifecycle", ["idle", "backgroundWorkPending", "", "NeedsInput", "Running"])
+@pytest.mark.parametrize("tail", list(_TAILS))
+def test_other_lifecycle_strings_leave_the_event_state(records, tail, lifecycle):
+    lines, expected = _TAILS[tail]
+    s = _with_lifecycle(records, lifecycle, lines)
+    assert (s.state, s.last_event_at) == expected
+    assert s.lifecycle == lifecycle
+
+
+@pytest.mark.parametrize("lifecycle", [_ABSENT, None, 5, 1.5, True, ["needsInput"], {"state": "running"}])
+@pytest.mark.parametrize("tail", list(_TAILS))
+def test_lifecycle_that_is_not_a_string_is_none_and_leaves_the_event_state(records, tail, lifecycle):
+    lines, expected = _TAILS[tail]
+    s = _with_lifecycle(records, lifecycle, lines)
+    assert (s.state, s.last_event_at) == expected
+    assert s.lifecycle is None
+
+
+def test_fixture_store_has_no_lifecycle(records):
+    # The older store shape: every session's state comes from the events alone.
+    assert all(s.lifecycle is None for s in sessions.load_sessions())
+
+
+def test_session_lifecycle_defaults_to_none():
+    session = sessions.Session("sess-x", "WS-0101", None, Path("/synthetic/code/scratch"), None, "idle", 0.0)
+    assert session.lifecycle is None
+
+
+# --- the last message cmux recorded for the session (`lastBody`) -----------------
+# The board shows it as what the session is doing when nothing better says so.
+
+
+@pytest.mark.parametrize("body", [
+    "Claude needs your permission",
+    "Done.\nThe parser now reads both forms.",
+    "\n  \nDone after a blank line",
+    "  padded  ",
+])
+def test_last_body_string_with_text_is_kept_as_written(write_store, body):
+    entry = _store_entry("sess-x", cwd="/synthetic/code/scratch")
+    entry["lastBody"] = body
+    assert write_store(entry)["sess-x"].last_body == body
+
+
+@pytest.mark.parametrize("body", [_ABSENT, None, 5, True, ["Done"], {"text": "Done"}, "", "   ", "\n\t\n"])
+def test_last_body_not_a_string_or_blank_is_none(write_store, body):
+    entry = _store_entry("sess-x", cwd="/synthetic/code/scratch")
+    if body is not _ABSENT:
+        entry["lastBody"] = body
+    assert write_store(entry)["sess-x"].last_body is None
+
+
+def test_fixture_store_has_no_last_body(records):
+    assert all(s.last_body is None for s in sessions.load_sessions())
+
+
+def test_session_last_body_defaults_to_none():
+    session = sessions.Session("sess-x", "WS-0101", None, Path("/synthetic/code/scratch"), None, "idle", 0.0)
+    assert session.last_body is None
 
 
 # --- pid_alive ---------------------------------------------------------------

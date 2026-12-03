@@ -338,7 +338,20 @@ Found on the first live run of the status board (affects Task 4,
   `payload._source` is `claude`. An event belongs to store session
   `<sessionId>` when `payload.session_id` is `claude-<sessionId>` or the bare
   `<sessionId>`. Any other prefix (for example `codex-<sessionId>`) does not
-  match.
+  match. This was true up to cmux 0.64.4.
+- **cmux 0.65.2 writes event session ids in a feed form** (observed
+  2026-12-03 with `cmux 0.65.2 (113)`). `payload.session_id` is now
+  `cmux-feed-v1:<base64 of the agent name>:<base64 of the sessionId>`, for
+  example `cmux-feed-v1:Y2xhdWRl:MTExMTExMTEtMjIyMi00MzMzLTg0NDQtNTU1NTU1NTU1NTU1`,
+  whose parts decode to `claude` and `11111111-2222-4333-8444-555555555555`.
+  All 3,104 events in the last 4 MB of the live file had exactly this shape:
+  three `:`-separated parts, standard base64, no padding needed at these
+  lengths; each decoded id was a key of `claude-hook-sessions.json`. The
+  store is still keyed by the bare `<sessionId>`. A log that spans the update
+  can hold both forms for one session (not observed: the live tail held only
+  the new form). `sessions._claude_session_id` reads both
+  (padding optional); an agent part that does not decode to `claude` is
+  another agent, and a malformed id names no session.
 - **Not every `claude` process is an interactive session.** Terminal sessions
   have a tty. The VS Code extension's session has no tty but runs the
   extension's bundled binary,
@@ -383,3 +396,90 @@ Found by the whole-branch review. These supersede two exact argvs in the plan.
   `Failed to write to socket (Broken pipe)` from every `cmux` command, while
   the same command run inside a cmux terminal works. So `cmux-work` must be
   run in a cmux terminal (or by a process that stays a descendant of one).
+
+## Later observations (2026-12-03, status dashboard check)
+
+A read-only check of the live machine on 2026-12-03, with cmux 0.65.2 and
+Claude Code 2.1.335, while 8 Claude sessions were open. Status texts the user's
+sessions wrote are not reproduced, apart from generic ones; ids and folders are
+shown as placeholders.
+
+- **The store entry carries cmux's own state of the session** (observed
+  2026-12-03, cmux 0.65.2). Each entry of `claude-hook-sessions.json` →
+  `sessions` has `agentLifecycle`; the values seen were `running`, `idle`,
+  `needsInput` and `backgroundWorkPending` (a turn has ended while background
+  work it started is still running). Entries also have `hookEventName`, the
+  name of the last hook (for example `Notification`). Once a turn has ended or
+  a notification was shown they have `lastBody`, the text of that last message
+  (for example `Claude needs your permission`, or the first part of the
+  session's closing message), and `lastSubtitle` (for example `Permission`, or
+  `Completed in <folder>`). The entry of a session that has not ended a turn
+  yet has no `lastBody`. For all 8 sessions the state the board worked out
+  from the events agreed with `agentLifecycle` (`running` with `running`,
+  `needs_input` with `needsInput`, `idle` with `idle` or
+  `backgroundWorkPending`). Not observed: what `agentLifecycle` shows in the
+  seconds after a permission prompt is answered. That it changes back to
+  `running` at once is inferred, not seen; `sessions.load_sessions` trusts
+  `running` and `needsInput` and leaves every other value to the events.
+- **The sidebar's `Running` label does not mean the session is running**
+  (observed 2026-12-03, cmux 0.65.2). A workspace whose only session had
+  waited on a permission prompt for 30 minutes (store entry: `agentLifecycle`
+  `needsInput`, `hookEventName` `Notification`; its last events
+  `agent.hook.Notification` and nothing after) printed, for
+  `cmux sidebar-state --workspace <ref>`:
+
+  ```
+  status_count=2
+    program_status=claude-code · <status text> icon=checkmark.circle.fill priority=1
+    claude_code=Running icon=bolt.fill color=#4C8DFF
+  ```
+
+  A session that was running printed
+  `claude_code=Running icon=bolt.fill color=#4C8DFF work=running`, one waiting
+  on background work `claude_code=Waiting icon=hourglass color=#8E8E93 work=waiting`,
+  and an idle one `claude_code=Idle icon=pause.circle.fill color=#8E8E93`. The
+  board corrects a blocked session to `running` from this label only when its
+  store entry has no `agentLifecycle` (a cmux that writes none). Whether cmux
+  0.64.4 wrote `agentLifecycle` was not checked, and nothing records what its
+  sidebar showed for a blocked session.
+- **The sidebar has a line that says what the session is doing** (observed
+  2026-12-03, cmux 0.65.2):
+  `program_status=<program> · <text> icon=<icon> priority=<n>`, with
+  `claude-code` as the program. Texts seen after `claude-code · ` were short
+  summaries of the session's work, such as (an invented example of the same
+  shape) `mid-task: 3 reviewers dispatched, 12 shell calls so far`, a
+  sentence about work waiting on a person, and the generic `Working`. The
+  event log has `program_status.changed` events whose `source` is
+  `terminal.program_status`; who composes the text (the session, Claude Code
+  or cmux) was not established. Two idle workspaces had no `program_status`
+  line at all. `cmux.sidebar_status` cuts the value at ` icon=`. Saved as
+  `tests/fixtures/sidebar_state_065.txt` with invented ids and an invented
+  status text.
+- **A pane is titled `Claude Code` until a person types a prompt** (observed
+  2026-12-03, Claude Code 2.1.335; this is Claude Code's behaviour, not
+  cmux's). Claude Code writes a generated pane title only after a typed
+  prompt, so a session driven only by messages from another session keeps the
+  title `Claude Code` (6 of 7 project panes). `cmux.clean_title` treats it as
+  a title that says nothing, and the board falls back to the sidebar's
+  program status, then to the first line of `lastBody`.
+- **Every hook event is logged twice** (observed 2026-12-03, cmux 0.65.2).
+  Each `agent.hook.*` event appears once with `payload.phase` `"received"`
+  and once more, under the same name, with `"completed"` when cmux's own hook
+  ends: for most hooks in the same second, for `AskUserQuestion` and
+  `PermissionRequest` up to minutes later. Counts in the live log:
+  `PreToolUse` 888 received and 888 completed, `UserPromptSubmit` 84 and 84,
+  `Stop` 87 and 87. Pairs were seen under both event id forms (`claude-<id>`
+  and `cmux-feed-v1:…`), from which it is inferred that the doubling is older
+  than 0.65.2. Only the first report is the event
+  (`sessions.is_first_report`); an event with no `phase` counts as received.
+- **The part of the log the board reads covers about 40 minutes** (observed
+  2026-12-03, cmux 0.65.2). The last 4 MB of `events.jsonl`
+  (`sessions.EVENTS_TAIL_BYTES`) held about 40 minutes of events: besides the
+  hook pairs, cmux 0.65.2 writes a `feed.item.received` /
+  `feed.item.completed` pair beside each hook event. A session whose last
+  event is older than that has no event in the tail and, from the events
+  alone, starts and stays `idle` at the store's `updatedAt`. Not observed: no
+  session blocked for longer than the tail was seen (the one blocked session
+  had waited 30 minutes, inside it). That its `agentLifecycle` still says
+  `needsInput` then is inferred from the entry of that one session; the
+  board's use of `agentLifecycle` relies on it.

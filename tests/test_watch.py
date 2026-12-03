@@ -7,6 +7,7 @@ real cmux, process table, git and user files are never touched. The clock and
 sleep go through `watch._now` / `watch._sleep`, so no test waits.
 """
 import io
+import json
 import subprocess
 
 import pytest
@@ -350,6 +351,67 @@ def test_wait_failing_first_poll_takes_baseline_from_first_success(driver, capsy
     assert out.err == "cmux-work watch: gone\n"
     assert out.out == lines("resolved alpha")
     assert len(driver.board_calls) == 4
+
+
+# --- end to end: the blocked session of the cmux 0.65.2 check ------------------------
+# The real board over a synthetic store and event log. The session has waited on
+# a permission prompt; cmux's store says `needsInput` while the sidebar label
+# still says `Running`. It must be reported blocked.
+
+_REAL_BUILD_BOARD = board.build_board
+_BLOCKED_ID = "sess-synthetic-blocked"
+
+
+def _blocked_event(name: str, second: int, phase: str) -> str:
+    return json.dumps({
+        "name": name,
+        "occurred_at": f"2026-11-30T10:00:{second:02d}Z",
+        "workspace_id": "WS-0001",
+        "payload": {"_source": "claude", "session_id": f"claude-{_BLOCKED_ID}", "phase": phase},
+    }) + "\n"
+
+
+@pytest.fixture
+def blocked_live(monkeypatch):
+    """The store and log of a session blocked on a permission prompt, and a fake cmux."""
+    project = config.code_root() / "demo_project"
+    folder = config.cmuxterm_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "sessionId": _BLOCKED_ID, "pid": 4242, "surfaceId": "SURF-0001", "workspaceId": "WS-0001",
+        "cwd": str(project), "startedAt": 1796029000.0, "updatedAt": 1796030000.0,
+        "agentLifecycle": "needsInput", "hookEventName": "Notification",
+        "lastBody": "Claude needs your permission", "lastSubtitle": "Permission",
+    }
+    (folder / sessions.STORE_FILE).write_text(json.dumps({"version": 1, "sessions": {_BLOCKED_ID: entry}}))
+    surface = cmux.Surface(id="SURF-0001", ref="surface:1", title="Claude Code", tty=None,
+                           type="terminal", pane_ref="pane:1")
+    workspace = cmux.Workspace(id="WS-0001", ref="workspace:1", title="demo_project",
+                               description=None, pinned=True, surfaces=(surface,))
+    monkeypatch.setattr(board, "build_board", _REAL_BUILD_BOARD)
+    monkeypatch.setattr(cmux, "tree", lambda: [workspace])
+    monkeypatch.setattr(cmux, "sidebar_status", lambda ref: {
+        "program_status": "claude-code · Parser fix ready for review", "claude_code": "Running",
+    })
+    monkeypatch.setattr(sessions, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(sessions, "process_table", lambda: [])
+    monkeypatch.setattr(discovery, "git_info", lambda path: (None, 0))
+    return folder / sessions.EVENTS_FILE
+
+
+@pytest.mark.parametrize("in_tail", [True, False], ids=["events-in-tail", "events-gone"])
+def test_blocked_session_the_sidebar_calls_running_is_needs_input(blocked_live, in_tail):
+    events = (
+        _blocked_event("agent.hook.PreToolUse", 1, "received")
+        + _blocked_event("agent.hook.Notification", 2, "received")
+        + _blocked_event("agent.hook.Notification", 2, "completed")
+    )
+    blocked_live.write_text(events if in_tail else "")
+
+    rows, _parked = board.build_board(NOW)
+
+    assert [(r.project, r.state) for r in rows] == [("demo_project", board.NEEDS_INPUT)]
+    assert watch.blocked_projects(rows) == {"demo_project"}
 
 
 @pytest.mark.parametrize("where", ["sleep", "build_board"])
