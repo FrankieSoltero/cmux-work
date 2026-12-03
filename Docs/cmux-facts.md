@@ -419,10 +419,11 @@ shown as placeholders.
   `needs_input` with `needsInput`, `idle` with `idle` or
   `backgroundWorkPending`). Not observed: what `agentLifecycle` shows in the
   seconds after a permission prompt is answered. That it changes back to
-  `running` at once is inferred, not seen. `sessions.load_sessions` trusted
-  `running` and `needsInput` and left every other value to the events; since
-  the observation below it also trusts `idle`, and still leaves
-  `backgroundWorkPending` and any other value to the events.
+  `running` at once is inferred, not seen. `sessions.load_sessions` lets
+  `needsInput` and `running` decide; `idle` turns an event-derived
+  `needs_input` into `idle` but leaves an event-derived `running` alone (see
+  the session-start fact below); `backgroundWorkPending` and any other value
+  leave the state to the events.
 - **The sidebar's `Running` label does not mean the session is running**
   (observed 2026-12-03, cmux 0.65.2). A workspace whose only session had
   waited on a permission prompt for 30 minutes (store entry: `agentLifecycle`
@@ -498,8 +499,19 @@ shown as placeholders.
   `lastBody` any more; `cmux sidebar-state` printed `claude_code=Idle` and no
   `program_status` line. Not observed: what the user did in that pane (a
   clear, a resume or something else); only the events and the store entry
-  that followed were seen. The board now reads a `SessionStart` as `idle`
-  (`sessions.EVENT_STATES`) and trusts `agentLifecycle` `idle`.
+  that followed were seen.
+
+  A session start is not always a return to a waiting session (measured
+  2026-12-03 in both of cmux's event log files). They held 20 first reports
+  of `agent.hook.SessionStart`. 6 came in the middle of a turn: the session's
+  previous hook event was a `PreToolUse` 0 to 1 s before, and its next one a
+  `PreToolUse` 2 to 19 s after. One more came right after a `SubagentStop`,
+  with the next `PreToolUse` 51 s later. Claude Code also fires
+  `SessionStart` when it compacts a long conversation; that these were
+  compactions is inferred from their timing, not seen. Not observed: what
+  `agentLifecycle` says during those seconds. So `sessions._next_state` reads
+  a session start as `idle` only for a session that was `needs_input` or
+  `idle`, and leaves a `running` one running.
 - **An entry with `backgroundWorkPending` can have later tool-call events**
   (observed 2026-12-03, cmux 0.65.2). At the same moment another session's
   entry said `agentLifecycle: "backgroundWorkPending"` while its events gave
