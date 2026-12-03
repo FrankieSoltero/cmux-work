@@ -383,6 +383,7 @@ PROMPT = "agent.hook.UserPromptSubmit"
 STOP = "agent.hook.Stop"
 PERMISSION = "agent.hook.PermissionRequest"
 NOTIFICATION = "agent.hook.Notification"
+SESSION_START = "agent.hook.SessionStart"
 
 
 def _none_cell():
@@ -759,6 +760,32 @@ def test_wait_sums_and_longest(monkeypatch):
 
     assert totals.waited_seconds == 40.0 + 90.0 + 10.0
     assert totals.longest_wait_seconds == 90.0
+
+
+# A session blocked on a prompt that starts again (as seen on cmux 0.65.2 when
+# the user went back to its pane) no longer waits from its `SessionStart` on.
+_RESTARTED = [
+    _ev("claude-a", TOOL, B - 300, phase="received"),
+    _ev("claude-a", NOTIFICATION, B - 290, phase="received"),
+    _ev("claude-a", NOTIFICATION, B - 290, phase="completed"),
+    _ev("claude-a", SESSION_START, B + 10, phase="received"),
+    _ev("claude-a", SESSION_START, B + 10, phase="completed"),
+]
+
+
+@pytest.mark.parametrize("now", [B + 20, B + 3000])
+def test_a_wait_ends_at_a_session_start(monkeypatch, now):
+    totals = _totals(monkeypatch, _RESTARTED, now=now)
+
+    # From the Notification at B-290 to the SessionStart at B+10, however late now is.
+    assert (totals.waited_seconds, totals.longest_wait_seconds) == (300.0, 300.0)
+
+
+def test_lane_shows_no_wait_after_a_session_start():
+    activity = history.build_activity(_RESTARTED, {"a": B - 900}, B + 450, 3)
+
+    # Cell [B-300, B): waiting 290 s. Cell [B, B+300): waiting 10 s, idle 290 s.
+    assert _states(activity, "a") == [sessions.NEEDS_INPUT, sessions.IDLE, sessions.IDLE]
 
 
 # --- each hook event is logged twice -----------------------------------------------------------------

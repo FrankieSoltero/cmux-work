@@ -414,6 +414,43 @@ def test_blocked_session_the_sidebar_calls_running_is_needs_input(blocked_live, 
     assert watch.blocked_projects(rows) == {"demo_project"}
 
 
+# --- end to end: the same session after it has started again -----------------------
+# Seen on cmux 0.65.2: the user went back to the blocked session's pane; the log
+# got `SubagentStop` and `SessionStart`, the store entry then said `idle` with
+# `hookEventName` `SessionStart` and no `lastBody`, and the sidebar said `Idle`.
+
+_LIFECYCLE_ABSENT = object()
+
+
+@pytest.mark.parametrize("lifecycle", ["idle", _LIFECYCLE_ABSENT], ids=["store-idle", "no-lifecycle"])
+def test_blocked_session_that_has_started_again_is_idle(blocked_live, monkeypatch, lifecycle):
+    store_path = blocked_live.with_name(sessions.STORE_FILE)
+    store = json.loads(store_path.read_text())
+    entry = store["sessions"][_BLOCKED_ID]
+    entry["hookEventName"] = "SessionStart"
+    for key in ("agentLifecycle", "lastBody", "lastSubtitle"):
+        entry.pop(key)
+    if lifecycle is not _LIFECYCLE_ABSENT:
+        entry["agentLifecycle"] = lifecycle
+    store_path.write_text(json.dumps(store))
+    monkeypatch.setattr(cmux, "sidebar_status", lambda ref: {"claude_code": "Idle"})
+    blocked_live.write_text(
+        _blocked_event("agent.hook.PreToolUse", 1, "received")
+        + _blocked_event("agent.hook.PreToolUse", 1, "completed")
+        + _blocked_event("agent.hook.Notification", 2, "received")
+        + _blocked_event("agent.hook.Notification", 2, "completed")
+        + _blocked_event("agent.hook.SubagentStop", 40, "received")
+        + _blocked_event("agent.hook.SubagentStop", 40, "completed")
+        + _blocked_event("agent.hook.SessionStart", 41, "received")
+        + _blocked_event("agent.hook.SessionStart", 41, "completed")
+    )
+
+    rows, _parked = board.build_board(NOW)
+
+    assert [(r.project, r.state) for r in rows] == [("demo_project", board.IDLE)]
+    assert watch.blocked_projects(rows) == set()
+
+
 @pytest.mark.parametrize("where", ["sleep", "build_board"])
 def test_wait_ctrl_c(driver, capsys, where):
     driver.results = [[blocked("alpha")]] if where == "sleep" else [KeyboardInterrupt()]

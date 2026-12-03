@@ -26,12 +26,16 @@ FEED_ID_SEPARATOR = ":"
 FEED_ID_PARTS = 3
 CLAUDE_AGENT = "claude"
 
-# Hook events whose effect does not depend on the current state.
+# Hook events whose effect does not depend on the current state. A session
+# that has just started, or started again, has nothing pending: whatever it
+# waited on before is gone (cmux 0.65.2 logs a `SessionStart` when the user
+# goes back to a session that was blocked on a prompt).
 EVENT_STATES = {
     "agent.hook.UserPromptSubmit": RUNNING,
     "agent.hook.PreToolUse": RUNNING,
     "agent.hook.Stop": IDLE,
     "agent.hook.PermissionRequest": NEEDS_INPUT,
+    "agent.hook.SessionStart": IDLE,
 }
 
 # cmux logs every hook event twice under the same name: with `payload.phase`
@@ -43,15 +47,19 @@ PHASE_KEY = "phase"
 RECEIVED_PHASE = "received"
 
 # cmux 0.65.2 keeps its own record of each session's state in the store entry's
-# `agentLifecycle`. The two values that say the session is running or waits on
-# the user decide the session's state; any other value (`idle`,
-# `backgroundWorkPending`) leaves the state the events gave. See `load_sessions`.
+# `agentLifecycle`. The three values that say the session is running, waits on
+# the user or is idle decide the session's state. Any other value leaves the
+# state the events gave: `backgroundWorkPending` is written when the turn has
+# ended while background agents still make tool calls, which are logged under
+# the session's id, so the events are the better record. See `load_sessions`.
 LIFECYCLE_KEY = "agentLifecycle"
 LIFECYCLE_RUNNING = "running"
 LIFECYCLE_NEEDS_INPUT = "needsInput"
+LIFECYCLE_IDLE = "idle"
 LIFECYCLE_STATES = {
     LIFECYCLE_RUNNING: RUNNING,
     LIFECYCLE_NEEDS_INPUT: NEEDS_INPUT,
+    LIFECYCLE_IDLE: IDLE,
 }
 # The text of the last message cmux showed for the session (a notification, or
 # the start of the message that ended a turn); absent until a turn has ended.
@@ -422,9 +430,10 @@ def load_sessions() -> list[Session]:
     A session is listed when it is in cmux's store with a known folder (see
     `_session_folder`) and its pid (if recorded) is alive. Its state starts as idle at the store's `updatedAt` and follows
     each of its events in file order. Then cmux's own record decides where it
-    says the session is running or waits on the user (`LIFECYCLE_STATES`):
-    the events can be out of the log's tail, and an answered prompt leaves no
-    event that ends the wait. The time of the last event is kept either way.
+    says the session is running, waits on the user or is idle
+    (`LIFECYCLE_STATES`): the events can be out of the log's tail, and an
+    answered prompt leaves no event that ends the wait. The time of the last
+    event is kept either way.
     Missing records mean no sessions.
     """
     root = cmuxterm_dir()
