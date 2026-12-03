@@ -823,7 +823,10 @@ def test_completed_event_of_any_hook_has_no_effect(records, name):
     assert (s.state, s.last_event_at) == ("running", _at(10))
 
 
-@pytest.mark.parametrize("name", _HOOK_NAMES)
+# A SessionStart after a tool call has no effect at all, so it is left out
+# here; its received and phase-less reports are compared in the session-start
+# section.
+@pytest.mark.parametrize("name", [n for n in _HOOK_NAMES if n != "agent.hook.SessionStart"])
 def test_received_event_of_any_hook_counts_as_before(records, name):
     with_phase = _only_store_only_events(
         records,
@@ -871,14 +874,59 @@ def test_pretooluse_with_a_phase_of_the_wrong_type_has_no_effect(records, phase)
 # Seen on cmux 0.65.2: a session blocked on a permission prompt, then, when the
 # user went back to its pane, `SubagentStop` and `SessionStart` (each received,
 # then completed). Whatever the session waited on is gone once it starts again.
+# Claude Code also logs a `SessionStart` when it compacts a long conversation in
+# the middle of a turn, so a session start ends a wait but does not stop a run.
 
-def test_session_start_maps_to_idle():
-    assert sessions.EVENT_STATES["agent.hook.SessionStart"] == sessions.IDLE
+@pytest.mark.parametrize("payload", [{"phase": "received"}, {}], ids=["received", "no-phase"])
+@pytest.mark.parametrize("state, expected", [
+    (sessions.RUNNING, None),
+    (sessions.NEEDS_INPUT, sessions.IDLE),
+    (sessions.IDLE, sessions.IDLE),
+])
+def test_session_start_ends_a_wait_but_not_a_run(state, expected, payload):
+    assert sessions.next_state(state, "agent.hook.SessionStart", payload) == expected
 
 
 @pytest.mark.parametrize("state", [sessions.RUNNING, sessions.NEEDS_INPUT, sessions.IDLE])
-def test_session_start_received_is_idle_from_any_state(state):
-    assert sessions.next_state(state, "agent.hook.SessionStart", {"phase": "received"}) == sessions.IDLE
+def test_completed_session_start_has_no_effect_in_any_state(state):
+    assert sessions.next_state(state, "agent.hook.SessionStart", {"phase": "completed"}) is None
+
+
+def test_session_start_while_running_leaves_state_and_time(records):
+    s = _only_store_only_events(
+        records,
+        _hook_line("agent.hook.PreToolUse", 10),
+        _hook_line("agent.hook.SessionStart", 20),
+    )
+    assert (s.state, s.last_event_at) == ("running", _at(10))
+
+
+def test_session_start_while_idle_is_idle_at_its_time(records):
+    s = _only_store_only_events(
+        records,
+        _hook_line("agent.hook.PreToolUse", 10),
+        _hook_line("agent.hook.Stop", 12),
+        _hook_line("agent.hook.SessionStart", 20),
+    )
+    assert (s.state, s.last_event_at) == ("idle", _at(20))
+
+
+# A compaction in the middle of a turn, as measured in the logs: the session's
+# tool call just before the session start and its next one seconds after.
+_COMPACTION = [
+    _hook_line("agent.hook.PreToolUse", 10, {"phase": "received"}),
+    _hook_line("agent.hook.PreToolUse", 10, {"phase": "completed"}),
+    _hook_line("agent.hook.SessionStart", 11, {"phase": "received"}),
+    _hook_line("agent.hook.SessionStart", 11, {"phase": "completed"}),
+    _hook_line("agent.hook.PreToolUse", 13, {"phase": "received"}),
+    _hook_line("agent.hook.PreToolUse", 13, {"phase": "completed"}),
+]
+
+
+@pytest.mark.parametrize("count, at", [(2, 10), (3, 10), (4, 10), (5, 13), (6, 13)])
+def test_compaction_in_the_middle_of_a_turn_reads_running_throughout(records, count, at):
+    s = _only_store_only_events(records, *_COMPACTION[:count])
+    assert (s.state, s.last_event_at) == ("running", _at(at))
 
 
 def test_session_start_after_a_notification_is_idle(records):
@@ -917,8 +965,9 @@ def test_session_start_then_a_tool_call_is_running(records):
 
 # --- cmux's own record of the session's state (`agentLifecycle`) ----------------
 # cmux 0.65.2 keeps each session's state in its store entry. Where it says the
-# session waits on the user, is running or is idle, that decides; anything else
-# (`backgroundWorkPending` included) leaves the state the events gave.
+# session waits on the user or is running, that decides. Where it says idle, it
+# ends a wait but does not stop a run. Anything else (`backgroundWorkPending`
+# included) leaves the state the events gave.
 
 # The events in the tail, and the state and time they give on their own.
 _TAILS = {
@@ -965,11 +1014,16 @@ def test_lifecycle_running_wins_over_the_events(records, tail):
     assert (s.state, s.last_event_at, s.lifecycle) == ("running", at, "running")
 
 
-@pytest.mark.parametrize("tail", list(_TAILS))
-def test_lifecycle_idle_wins_over_the_events(records, tail):
+@pytest.mark.parametrize("tail, expected", [
+    ("running", "running"),
+    ("blocked", "idle"),
+    ("idle", "idle"),
+    ("no events", "idle"),
+])
+def test_lifecycle_idle_ends_a_wait_but_not_a_run(records, tail, expected):
     lines, (_state, at) = _TAILS[tail]
     s = _with_lifecycle(records, "idle", lines)
-    assert (s.state, s.last_event_at, s.lifecycle) == ("idle", at, "idle")
+    assert (s.state, s.last_event_at, s.lifecycle) == (expected, at, "idle")
 
 
 @pytest.mark.parametrize("tail", list(_TAILS))
@@ -990,7 +1044,9 @@ def test_other_lifecycle_strings_leave_the_event_state(records, tail, lifecycle)
     assert s.lifecycle == lifecycle
 
 
-@pytest.mark.parametrize("lifecycle", [_ABSENT, None, 5, 1.5, True, ["needsInput"], {"state": "running"}])
+@pytest.mark.parametrize("lifecycle", [
+    _ABSENT, None, 5, 1.5, True, ["needsInput"], {"state": "running"}, ["idle"], {"idle": "idle"},
+])
 @pytest.mark.parametrize("tail", list(_TAILS))
 def test_lifecycle_that_is_not_a_string_is_none_and_leaves_the_event_state(records, tail, lifecycle):
     lines, expected = _TAILS[tail]

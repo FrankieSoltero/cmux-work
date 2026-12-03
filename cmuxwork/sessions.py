@@ -26,17 +26,15 @@ FEED_ID_SEPARATOR = ":"
 FEED_ID_PARTS = 3
 CLAUDE_AGENT = "claude"
 
-# Hook events whose effect does not depend on the current state. A session
-# that has just started, or started again, has nothing pending: whatever it
-# waited on before is gone (cmux 0.65.2 logs a `SessionStart` when the user
-# goes back to a session that was blocked on a prompt).
+# Hook events whose effect does not depend on the current state.
 EVENT_STATES = {
     "agent.hook.UserPromptSubmit": RUNNING,
     "agent.hook.PreToolUse": RUNNING,
     "agent.hook.Stop": IDLE,
     "agent.hook.PermissionRequest": NEEDS_INPUT,
-    "agent.hook.SessionStart": IDLE,
 }
+NOTIFICATION_EVENT = "agent.hook.Notification"
+SESSION_START_EVENT = "agent.hook.SessionStart"
 
 # cmux logs every hook event twice under the same name: with `payload.phase`
 # "received" when the hook fires, and again with "completed" when its own hook
@@ -47,20 +45,12 @@ PHASE_KEY = "phase"
 RECEIVED_PHASE = "received"
 
 # cmux 0.65.2 keeps its own record of each session's state in the store entry's
-# `agentLifecycle`. The three values that say the session is running, waits on
-# the user or is idle decide the session's state. Any other value leaves the
-# state the events gave: `backgroundWorkPending` is written when the turn has
-# ended while background agents still make tool calls, which are logged under
-# the session's id, so the events are the better record. See `load_sessions`.
+# `agentLifecycle`; `_recorded_state` says how it combines with the state the
+# events gave. See `load_sessions`.
 LIFECYCLE_KEY = "agentLifecycle"
 LIFECYCLE_RUNNING = "running"
 LIFECYCLE_NEEDS_INPUT = "needsInput"
 LIFECYCLE_IDLE = "idle"
-LIFECYCLE_STATES = {
-    LIFECYCLE_RUNNING: RUNNING,
-    LIFECYCLE_NEEDS_INPUT: NEEDS_INPUT,
-    LIFECYCLE_IDLE: IDLE,
-}
 # The text of the last message cmux showed for the session (a notification, or
 # the start of the message that ended a turn); absent until a turn has ended.
 LAST_BODY_KEY = "lastBody"
@@ -320,10 +310,18 @@ def _next_state(state: str, name: str, payload: dict) -> str | None:
     """The state after event `name`, or None when the event has no effect."""
     if not _is_first_report(payload):
         return None
-    if name == "agent.hook.Notification":
+    if name == NOTIFICATION_EVENT:
         # Claude's idle reminder is also a Notification; only a running
         # session is blocked by one.
         return NEEDS_INPUT if state in (RUNNING, NEEDS_INPUT) else None
+    if name == SESSION_START_EVENT:
+        # A session that has just started, or started again, waits on nothing
+        # (cmux 0.65.2 logs one when the user goes back to a session blocked on
+        # a prompt), so a session start ends a wait. It does not stop a run:
+        # Claude Code also logs one when it compacts a long conversation in the
+        # middle of a turn. The cost: a session left reading `running` that
+        # then starts again stays `running` until its next Stop.
+        return IDLE if state in (NEEDS_INPUT, IDLE) else None
     return EVENT_STATES.get(name)
 
 
@@ -418,6 +416,33 @@ def _lifecycle(entry: dict) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _recorded_state(lifecycle: str | None, state: str) -> str:
+    """The session's state once cmux's own record `lifecycle` is applied to `state`, the events' state.
+
+        agentLifecycle      events gave     result
+        needsInput          any             needs_input
+        running             any             running
+        idle                needs_input     idle
+        idle                running, idle   what the events gave
+        anything else       any             what the events gave
+
+    The events can be out of the log's tail, and an answered prompt leaves no
+    event that ends the wait, so `needsInput` and `running` decide. `idle` ends
+    a wait but does not stop a run, like a session start (see `_next_state`).
+    `backgroundWorkPending` is written when the turn has ended while background
+    agents still make tool calls, which are logged under the session's id, so
+    the events are the better record. None (no usable value) and any other
+    string leave the events' state too.
+    """
+    if lifecycle == LIFECYCLE_NEEDS_INPUT:
+        return NEEDS_INPUT
+    if lifecycle == LIFECYCLE_RUNNING:
+        return RUNNING
+    if lifecycle == LIFECYCLE_IDLE and state == NEEDS_INPUT:
+        return IDLE
+    return state
+
+
 def _last_body(entry: dict) -> str | None:
     """The store entry's `lastBody` when it is a string with a non-blank character, else None."""
     value = entry.get(LAST_BODY_KEY)
@@ -429,11 +454,11 @@ def load_sessions() -> list[Session]:
 
     A session is listed when it is in cmux's store with a known folder (see
     `_session_folder`) and its pid (if recorded) is alive. Its state starts as idle at the store's `updatedAt` and follows
-    each of its events in file order. Then cmux's own record decides where it
-    says the session is running, waits on the user or is idle
-    (`LIFECYCLE_STATES`): the events can be out of the log's tail, and an
-    answered prompt leaves no event that ends the wait. The time of the last
-    event is kept either way.
+    each of its events in file order. Then cmux's own record is applied
+    (`_recorded_state`): `needsInput` and `running` decide, as the events can
+    be out of the log's tail and an answered prompt leaves no event that ends
+    the wait; `idle` ends a wait but does not stop a run; any other value
+    leaves the events' state. The time of the last event is kept either way.
     Missing records mean no sessions.
     """
     root = cmuxterm_dir()
@@ -479,7 +504,7 @@ def load_sessions() -> list[Session]:
                 surface_id=surface_id if isinstance(surface_id, str) else None,
                 cwd=Path(cwd),
                 pid=pid,
-                state=LIFECYCLE_STATES.get(lifecycle, state),
+                state=_recorded_state(lifecycle, state),
                 last_event_at=last_event_at,
                 started_at=_started_at(entry.get("startedAt")),
                 lifecycle=lifecycle,

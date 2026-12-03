@@ -788,6 +788,33 @@ def test_lane_shows_no_wait_after_a_session_start():
     assert _states(activity, "a") == [sessions.NEEDS_INPUT, sessions.IDLE, sessions.IDLE]
 
 
+# Claude Code also logs a `SessionStart` when it compacts a long conversation in
+# the middle of a turn: the session keeps running through it.
+_RUN = [
+    _ev("claude-a", TOOL, B - 300, phase="received"),
+    _ev("claude-a", TOOL, B - 300, phase="completed"),
+    _ev("claude-a", TOOL, B - 100, phase="received"),
+    _ev("claude-a", TOOL, B - 100, phase="completed"),
+    _ev("claude-a", STOP, B + 200, phase="received"),
+]
+_COMPACTION = [
+    _ev("claude-a", SESSION_START, B - 299, phase="received"),
+    _ev("claude-a", SESSION_START, B - 299, phase="completed"),
+]
+
+
+def test_session_start_in_the_middle_of_a_run_opens_no_idle_gap(monkeypatch):
+    monkeypatch.setattr(history, "local_midnight", lambda moment: B - 3600)
+    with_start = history.build_activity(_RUN[:2] + _COMPACTION + _RUN[2:], {"a": B - 900}, B + 450, 3)
+    without = history.build_activity(_RUN, {"a": B - 900}, B + 450, 3)
+
+    # Cell [B-300, B) is running all through; with an idle gap from B-299 to
+    # B-100 it would read idle.
+    assert _states(with_start, "a") == [sessions.RUNNING, sessions.RUNNING, sessions.IDLE]
+    assert with_start.lanes == without.lanes
+    assert with_start.totals == without.totals
+
+
 # --- each hook event is logged twice -----------------------------------------------------------------
 # cmux logs every hook event under the same name with `phase` "received", then
 # again with "completed" when its own hook ends. Only the first report is a

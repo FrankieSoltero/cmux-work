@@ -314,7 +314,9 @@ def _workspace_row(
         state = top.state
         # The sidebar label corrects only a session without cmux's own state
         # record (`lifecycle` None): cmux 0.65.2 labels a session blocked on a
-        # prompt `Running`, and its recorded state is final.
+        # prompt `Running`. For a session with an `agentLifecycle` the
+        # correction is skipped, whatever the value; `state` has already
+        # taken the record into account (`sessions._recorded_state`).
         if (state == NEEDS_INPUT and top.lifecycle is None and sidebar is not None
                 and _sidebar_says_running(sidebar)):
             state = RUNNING
