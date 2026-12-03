@@ -52,6 +52,10 @@ class Session:
     pid: int | None
     state: str
     last_event_at: float
+    # When the session started (the store's `startedAt`, epoch seconds), or
+    # None when the store has no usable value. See `_started_at`. Defaulted
+    # so callers that predate it still work.
+    started_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -214,6 +218,13 @@ def _as_float(value: object) -> float:
     return 0.0
 
 
+def _started_at(value: object) -> float | None:
+    """A store `startedAt` as epoch seconds, or None when it is not a positive number."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return float(value)
+    return None
+
+
 def _parse_time(text: object) -> float | None:
     if not isinstance(text, str):
         return None
@@ -258,6 +269,12 @@ def _next_state(state: str, name: str, payload: dict) -> str | None:
         if not (isinstance(phase, str) and phase == PERMISSION_RECEIVED_PHASE):
             return None
     return EVENT_STATES.get(name)
+
+
+# Public names for the event rules, so the work history reads the events file
+# exactly as load_sessions does instead of keeping a copy of the rules.
+parse_event = _parse_event
+next_state = _next_state
 
 
 def _store_session_id(event_id: str, known: dict[str, object]) -> str | None:
@@ -345,6 +362,7 @@ def load_sessions() -> list[Session]:
                 pid=pid,
                 state=state,
                 last_event_at=last_event_at,
+                started_at=_started_at(entry.get("startedAt")),
             )
         )
     return result

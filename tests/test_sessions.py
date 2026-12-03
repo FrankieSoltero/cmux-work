@@ -603,6 +603,44 @@ def test_ms_roles_follow_the_launch_folder_not_the_shell(write_store, tmp_path):
     assert workers.role_of("Scratch Project", project, loaded["sess-w2"].cwd) == "w2"
 
 
+# --- shared event rules and each session's start time ---------------------------
+# The work history reads the events file with the same parsing and state rules
+# as load_sessions, through their public names, and the dashboard needs each
+# session's start time from the store's `startedAt`.
+
+
+def test_event_rules_have_public_names_bound_to_the_same_functions():
+    assert sessions._parse_event is sessions.parse_event
+    assert sessions._next_state is sessions.next_state
+
+
+def test_started_at_from_the_store(write_store):
+    loaded = write_store(_store_entry("sess-x", cwd="/synthetic/code/scratch"))
+    assert loaded["sess-x"].started_at == 1796029000.0
+
+
+def test_started_at_from_the_fixture_store(records):
+    assert _loaded()["sess-idle"].started_at == 1796029000.0
+
+
+@pytest.mark.parametrize("started_at", [_ABSENT, True, "x", 0, -5])
+def test_started_at_unusable_is_none(write_store, started_at):
+    # The store is untrusted file content: a start time that is missing, not a
+    # number, or not after the epoch is unknown, and the session is still kept.
+    entry = _store_entry("sess-x", cwd="/synthetic/code/scratch")
+    del entry["startedAt"]
+    if started_at is not _ABSENT:
+        entry["startedAt"] = started_at
+    loaded = write_store(entry)
+    assert loaded["sess-x"].started_at is None
+
+
+def test_session_started_at_defaults_to_none():
+    # Constructors written before the start time existed keep working.
+    session = sessions.Session("sess-x", "WS-0101", None, Path("/synthetic/code/scratch"), None, "idle", 0.0)
+    assert session.started_at is None
+
+
 # --- pid_alive ---------------------------------------------------------------
 
 
