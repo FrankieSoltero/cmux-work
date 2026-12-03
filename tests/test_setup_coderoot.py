@@ -260,6 +260,51 @@ def test_write_code_root_dry_run_merge_writes_nothing(home, config_path):
     assert sorted(p.name for p in config_path.parent.iterdir()) == [config_path.name]
 
 
+def test_write_code_root_through_a_symlink_writes_the_linked_file(home, config_path, tmp_path):
+    # Dotfile managers keep the real file elsewhere and link to it.
+    real = tmp_path / "dotfiles" / "cmux-work.json"
+    _write_config(real, json.dumps({"code_root": "~/Old", "x": 1}), mode=0o640)
+    config_path.parent.mkdir(parents=True)
+    config_path.symlink_to(real)
+    line = coderoot.write_code_root(home / "Projects", home, dry_run=False)
+    assert config_path.is_symlink()
+    assert os.readlink(config_path) == str(real)
+    assert json.loads(real.read_text()) == {"code_root": "~/Projects", "x": 1}
+    assert _mode(real) == 0o640
+    # The temporary file went in the target's folder and is gone.
+    assert sorted(p.name for p in real.parent.iterdir()) == [real.name]
+    assert sorted(p.name for p in config_path.parent.iterdir()) == [config_path.name]
+    assert line == Line(
+        "done", f"code folder set to ~/Projects in {shown(config_path, home)} (was ~/Old)")
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_write_code_root_refuses_a_link_to_a_missing_file(home, config_path, tmp_path, dry_run):
+    missing = tmp_path / "gone" / "cmux-work.json"
+    config_path.parent.mkdir(parents=True)
+    config_path.symlink_to(missing)
+    line = coderoot.write_code_root(home / "Projects", home, dry_run=dry_run)
+    assert line == Line("failed", f"not changing {shown(config_path, home)}: it is a link to "
+                                  f"{shown(missing, home)}, which does not exist")
+    assert config_path.is_symlink()
+    assert not missing.parent.exists()
+    assert sorted(p.name for p in config_path.parent.iterdir()) == [config_path.name]
+
+
+def test_write_code_root_dry_run_through_a_symlink_writes_nothing(home, config_path, tmp_path):
+    real = tmp_path / "dotfiles" / "cmux-work.json"
+    content = json.dumps({"code_root": "~/Old"})
+    _write_config(real, content)
+    config_path.parent.mkdir(parents=True)
+    config_path.symlink_to(real)
+    line = coderoot.write_code_root(home / "Projects", home, dry_run=True)
+    assert line == Line(
+        "would", f"set code folder to ~/Projects in {shown(config_path, home)} (was ~/Old)")
+    assert config_path.is_symlink()
+    assert real.read_text() == content
+    assert sorted(p.name for p in real.parent.iterdir()) == [real.name]
+
+
 def test_write_code_root_cleans_the_old_value_it_prints(home, config_path):
     _write_config(config_path, json.dumps({"code_root": "~/Old\u001b[2J"}))
     line = coderoot.write_code_root(home / "Projects", home, dry_run=False)

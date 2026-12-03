@@ -148,6 +148,12 @@ def write_code_root(path: Path, home: Path, *, dry_run: bool) -> Line:
     untouched; a file that is not a JSON object is never changed. A new file
     gets mode 0600 in a folder created with mode 0700; an existing file keeps
     its mode.
+
+    When the config file is a symlink (dotfile managers make them), the file
+    it points at is written, in that file's folder, so the link stays a link.
+    A link to a file that does not exist is left alone whenever something
+    would be written, the dry run included: creating its target could put the
+    file somewhere the user no longer keeps dotfiles.
     """
     target = config_file()
     target_name = clean(shown(target, home))
@@ -165,18 +171,20 @@ def write_code_root(path: Path, home: Path, *, dry_run: bool) -> Line:
         already = is_default
     if already:
         return Line("ok", f"code folder is already {clean(value)} in {target_name}")
+    if target.is_symlink() and not target.exists():
+        missing = clean(shown(Path(os.path.realpath(target)), home))
+        return Line("failed", f"not changing {target_name}: it is a link to {missing}, which does not exist")
     change = f"{clean(value)} in {target_name} (was {_was(settings)})"
     if dry_run:
         return Line("would", f"set code folder to {change}")
     try:
-        if is_new:
-            mode = _NEW_FILE_MODE
-            if not target.parent.is_dir():
-                target.parent.mkdir(mode=_FOLDER_MODE, parents=True)
-                target.parent.chmod(_FOLDER_MODE)
-        else:
-            mode = stat.S_IMODE(target.stat().st_mode)
-        _replace_file(target, json.dumps({**settings, "code_root": value}, indent=2) + "\n", mode)
+        if is_new and not target.parent.is_dir():
+            target.parent.mkdir(mode=_FOLDER_MODE, parents=True)
+            target.parent.chmod(_FOLDER_MODE)
+        # The file the path names, a link followed, so the link stays a link.
+        real = Path(os.path.realpath(target))
+        mode = _NEW_FILE_MODE if is_new else stat.S_IMODE(real.stat().st_mode)
+        _replace_file(real, json.dumps({**settings, "code_root": value}, indent=2) + "\n", mode)
     except OSError as exc:
         return Line("failed", f"cannot write {target_name}: {clean(exc.strerror or str(exc))}")
     return Line("done", f"code folder set to {change}")
