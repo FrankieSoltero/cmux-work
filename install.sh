@@ -15,9 +15,14 @@ dir="$HOME/.local/bin"
 names="cmux-work work-status"
 
 if [ "$uninstall" -eq 1 ]; then
+    # The wrapper ./setup writes when python3 is too old: a regular file
+    # whose second line is exactly this marker.
+    marker="# cmux-work launcher (made by setup)"
     for n in $names; do
         link="$dir/$n"
         if [ -L "$link" ] && [ "$(readlink "$link")" = "$repo/bin/$n" ]; then
+            rm "$link"
+        elif [ -f "$link" ] && [ ! -L "$link" ] && [ "$(sed -n 2p "$link")" = "$marker" ]; then
             rm "$link"
         fi
     done
