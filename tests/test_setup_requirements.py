@@ -57,8 +57,8 @@ def _check(run, which, cmux, platform="darwin"):
 
 
 def test_tested_versions_and_required_python():
-    assert requirements.TESTED_CMUX == "0.64.4"
-    assert requirements.TESTED_CLAUDE == "2.1.333"
+    assert requirements.TESTED_CMUX == "0.65.2"
+    assert requirements.TESTED_CLAUDE == "2.1.335"
     assert requirements.REQUIRED_PYTHON == (3, 14)
 
 
@@ -146,16 +146,16 @@ def test_git_version_fails():
 
 def test_cmux_tested_version(tmp_path):
     cmux = _cmux(tmp_path)
-    run = FakeRun({(str(cmux), "--version"): Result(0, "cmux 0.64.4 (84) [e78478b71]\n", "")})
+    run = FakeRun({(str(cmux), "--version"): Result(0, f"cmux {requirements.TESTED_CMUX} (84) [e78478b71]\n", "")})
     found = _check(run, fake_which({}), cmux)["cmux"]
-    assert (found.status, found.detail) == ("ok", "0.64.4")
+    assert (found.status, found.detail) == ("ok", requirements.TESTED_CMUX)
 
 
 def test_cmux_other_version_is_a_warning(tmp_path):
     cmux = _cmux(tmp_path)
     run = FakeRun({(str(cmux), "--version"): Result(0, "cmux 0.70.0 (90) [abc]\n", "")})
     found = _check(run, fake_which({}), cmux)["cmux"]
-    assert found == Requirement("cmux", "warning", "0.70.0", "built against 0.64.4")
+    assert found == Requirement("cmux", "warning", "0.70.0", f"built against {requirements.TESTED_CMUX}")
 
 
 @pytest.mark.parametrize("answer", [
@@ -186,15 +186,15 @@ def test_cmux_absent(tmp_path, make):
 
 
 def test_claude_tested_version():
-    run = FakeRun({(CLAUDE, "--version"): Result(0, "2.1.333 (Claude Code)\n", "")})
+    run = FakeRun({(CLAUDE, "--version"): Result(0, f"{requirements.TESTED_CLAUDE} (Claude Code)\n", "")})
     claude = _check(run, fake_which({"claude": CLAUDE}), Path("/absent"))["Claude Code"]
-    assert (claude.status, claude.detail) == ("ok", "2.1.333")
+    assert (claude.status, claude.detail) == ("ok", requirements.TESTED_CLAUDE)
 
 
 def test_claude_other_version_is_a_warning():
-    run = FakeRun({(CLAUDE, "--version"): Result(0, "2.1.335 (Claude Code)\n", "")})
+    run = FakeRun({(CLAUDE, "--version"): Result(0, "9.9.9 (Claude Code)\n", "")})
     claude = _check(run, fake_which({"claude": CLAUDE}), Path("/absent"))["Claude Code"]
-    assert claude == Requirement("Claude Code", "warning", "2.1.335", "built against 2.1.333")
+    assert claude == Requirement("Claude Code", "warning", "9.9.9", f"built against {requirements.TESTED_CLAUDE}")
 
 
 def test_claude_absent():

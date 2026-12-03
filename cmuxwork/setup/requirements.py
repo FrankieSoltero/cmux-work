@@ -13,8 +13,8 @@ from pathlib import Path
 
 from cmuxwork.setup.common import Line, clean
 
-TESTED_CMUX = "0.64.4"
-TESTED_CLAUDE = "2.1.333"
+TESTED_CMUX = "0.65.2"
+TESTED_CLAUDE = "2.1.335"
 REQUIRED_PYTHON = (3, 14)
 
 # Apple's /usr/bin/git is a stub until the Command Line Tools are installed;

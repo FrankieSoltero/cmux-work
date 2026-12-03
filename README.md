@@ -2,7 +2,7 @@
 
 cmux-work gives you two commands, `cmux-work` and `work-status`, for opening, tracking and stopping Claude Code sessions inside the cmux terminal, with one cmux workspace per project folder. `cmux-work` opens a project with Claude on the left and a shell on the right, can add up to three worker sessions in their own git worktrees, and closes a project only after Claude has written a fresh `HANDOFF.md`, while `work-status` prints a board of every project's state. An optional master Claude session in a pinned `Home` workspace watches that board, tells you when a session finishes or is blocked, and sends instructions to project sessions only inside a goal you give it.
 
-Requirements: macOS, cmux (built against 0.64.4), Claude Code (built against 2.1.333), Python 3.14, git.
+Requirements: macOS, cmux (built against 0.65.2), Claude Code (built against 2.1.335), Python 3.14, git.
 
 Status: a personal tool, tested on one machine. It is not affiliated with cmux or Anthropic.
 
