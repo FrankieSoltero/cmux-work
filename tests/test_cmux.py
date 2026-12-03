@@ -26,6 +26,8 @@ def _forbidden(*_args, **_kwargs):
 @pytest.fixture(autouse=True)
 def isolate(monkeypatch):
     monkeypatch.setattr(cmux, "run", _forbidden)
+    # No test waits for real: the polls after `new-workspace` / `new-split` use this seam.
+    monkeypatch.setattr(cmux, "_sleep", lambda _seconds: None)
     monkeypatch.delenv("CMUX_WORK_EPHEMERAL", raising=False)
     monkeypatch.delenv("CMUX_WORKSPACE_ID", raising=False)
 
@@ -289,6 +291,55 @@ def test_new_workspace_not_found_raises(fake, tmp_path):
     assert "missing" in str(excinfo.value)
 
 
+# cmux 0.65.2 answers `new-workspace` and `new-split` before `tree` lists what
+# they made (seen live: listed 0.04 s to 0.23 s later), so both wait for it.
+
+
+class TreesRun:
+    """A fake `run`: `tree` answers come from a list (the last one repeats)."""
+
+    def __init__(self, trees):
+        self.trees = list(trees)
+        self.argvs = []
+
+    def __call__(self, args, *, check=True, timeout=15):
+        self.argvs.append(list(args))
+        if args == TREE_ARGV:
+            return self.trees.pop(0) if len(self.trees) > 1 else self.trees[0]
+        return "OK workspace:9\n"
+
+
+@pytest.fixture
+def sleeps(monkeypatch):
+    """The waits `cmux` asked for, recorded instead of slept."""
+    recorded = []
+    monkeypatch.setattr(cmux, "_sleep", recorded.append)
+    return recorded
+
+
+def test_new_workspace_waits_until_the_tree_lists_it(monkeypatch, tmp_path, sleeps):
+    not_yet = _tree_doc({"workspace:3": [("surface:7", "terminal")]})
+    listed = _tree_doc({"workspace:3": [("surface:7", "terminal")],
+                        "workspace:9": [("surface:20", "terminal")]})
+    fake_run = TreesRun([not_yet, not_yet, listed])
+    monkeypatch.setattr(cmux, "run", fake_run)
+    created = cmux.new_workspace("workspace:9", tmp_path, LAYOUT)
+    assert created.ref == "workspace:9"
+    assert [argv for argv in fake_run.argvs if argv == TREE_ARGV] == [TREE_ARGV] * 3
+    assert fake_run.argvs[0][0] == "new-workspace" and len(fake_run.argvs) == 4
+    assert sleeps == [0.1, 0.1]
+
+
+def test_new_workspace_never_listed_raises_after_the_wait(monkeypatch, tmp_path, sleeps):
+    fake_run = TreesRun([_tree_doc({"workspace:3": [("surface:7", "terminal")]})])
+    monkeypatch.setattr(cmux, "run", fake_run)
+    with pytest.raises(CmuxError) as excinfo:
+        cmux.new_workspace("Never", tmp_path, LAYOUT)
+    assert str(excinfo.value) == "cmux created no workspace titled 'Never' (not listed after 2.9s)"
+    assert sleeps == [0.1] * 29
+    assert fake_run.argvs.count(TREE_ARGV) == 30
+
+
 # --- new_split -------------------------------------------------------------------
 
 
@@ -313,7 +364,7 @@ class SplitRun:
     def __call__(self, args, *, check=True, timeout=15):
         self.argvs.append(list(args))
         if args == TREE_ARGV:
-            return self.trees.pop(0)
+            return self.trees.pop(0) if len(self.trees) > 1 else self.trees[0]
         if args[0] == "new-split":
             if self.split_error:
                 raise self.split_error
@@ -360,6 +411,42 @@ def test_new_split_without_exactly_one_new_terminal_raises(monkeypatch, after):
     with pytest.raises(CmuxError) as excinfo:
         cmux.new_split("workspace:3", "surface:7")
     assert len(str(excinfo.value).splitlines()) == 1
+
+
+def test_new_split_waits_until_the_tree_lists_the_new_surface(monkeypatch, sleeps):
+    after = {"workspace:3": [("surface:7", "terminal"), ("surface:51", "terminal")],
+             "workspace:4": [("surface:8", "terminal")]}
+    fake_run = SplitRun([_tree_doc(BEFORE), _tree_doc(BEFORE), _tree_doc(BEFORE), _tree_doc(after)])
+    monkeypatch.setattr(cmux, "run", fake_run)
+    surface = cmux.new_split("workspace:3", "surface:7")
+    assert surface.ref == "surface:51"
+    assert fake_run.argvs == [TREE_ARGV, SPLIT_ARGV, TREE_ARGV, TREE_ARGV, TREE_ARGV]
+    assert sleeps == [0.1, 0.1]
+
+
+def test_new_split_never_listed_raises_after_the_wait(monkeypatch, sleeps):
+    fake_run = SplitRun([_tree_doc(BEFORE)])
+    monkeypatch.setattr(cmux, "run", fake_run)
+    with pytest.raises(CmuxError) as excinfo:
+        cmux.new_split("workspace:3", "surface:7")
+    assert str(excinfo.value) == (
+        "cmux new-split in workspace:3 added 0 terminal surfaces, expected 1 (waited 2.9s)"
+    )
+    assert sleeps == [0.1] * 29
+    assert fake_run.argvs.count(TREE_ARGV) == 31
+
+
+def test_new_split_with_several_new_terminals_raises_without_waiting(monkeypatch, sleeps):
+    after = {"workspace:3": [("surface:7", "terminal"), ("surface:51", "terminal"),
+                             ("surface:52", "terminal")]}
+    fake_run = SplitRun([_tree_doc(BEFORE), _tree_doc(after)])
+    monkeypatch.setattr(cmux, "run", fake_run)
+    with pytest.raises(CmuxError) as excinfo:
+        cmux.new_split("workspace:3", "surface:7")
+    assert str(excinfo.value) == (
+        "cmux new-split in workspace:3 added 2 terminal surfaces, expected 1"
+    )
+    assert sleeps == []
 
 
 def test_new_split_failure_raises_and_reads_no_second_tree(monkeypatch):
