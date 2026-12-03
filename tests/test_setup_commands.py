@@ -83,6 +83,69 @@ def test_symlink_form_runs_install_sh_once(repo, home):
     assert lines == [Line("done", INSTALLED)]
 
 
+def _write_our_wrappers(repo: Path, home: Path, python: Path) -> None:
+    bindir = _bindir(home)
+    bindir.mkdir(parents=True)
+    for name in BIN_NAMES:
+        (bindir / name).write_text(_wrapper_text(python, repo / "bin" / name))
+
+
+def test_symlink_form_removes_our_wrappers_before_install_sh(repo, home, python):
+    # An earlier run with an old python3 on PATH wrote wrappers; install.sh
+    # refuses a regular file in its way, so setup takes its own out first.
+    _write_our_wrappers(repo, home, python)
+    seen = []
+
+    def run(argv, *, timeout=30.0, drop_env=()):
+        seen.append([os.path.lexists(_bindir(home) / name) for name in BIN_NAMES])
+        return Result(0, "", "")
+
+    lines = commands.install_commands(repo, home, None, run, dry_run=False)
+    assert seen == [[False, False]]
+    assert lines == [Line("done", INSTALLED)]
+
+
+def test_symlink_form_leaves_a_foreign_file_for_install_sh_to_refuse(repo, home, python):
+    bindir = _bindir(home)
+    bindir.mkdir(parents=True)
+    (bindir / "cmux-work").write_text("my own script\n")
+    (bindir / "work-status").write_text(_wrapper_text(python, repo / "bin" / "work-status"))
+    seen = []
+
+    def run(argv, *, timeout=30.0, drop_env=()):
+        seen.append(((bindir / "cmux-work").read_text(), os.path.lexists(bindir / "work-status")))
+        return Result(1, "", "install.sh: cmux-work exists and is not a symlink\n")
+
+    lines = commands.install_commands(repo, home, None, run, dry_run=False)
+    assert seen == [("my own script\n", False)]
+    assert (bindir / "cmux-work").read_text() == "my own script\n"
+    assert [line.status for line in lines] == ["failed"]
+
+
+def test_symlink_form_wrapper_that_cannot_be_removed_fails(repo, home, python):
+    _write_our_wrappers(repo, home, python)
+    bindir = _bindir(home)
+    bindir.chmod(0o555)
+    run = FakeRun()
+    try:
+        lines = commands.install_commands(repo, home, None, run, dry_run=False)
+    finally:
+        bindir.chmod(0o755)
+    assert run.calls == []
+    assert len(lines) == 1 and lines[0].status == "failed"
+    assert lines[0].text.startswith("could not remove the old ~/.local/bin/cmux-work: ")
+
+
+def test_symlink_form_dry_run_removes_no_wrapper(repo, home, python):
+    _write_our_wrappers(repo, home, python)
+    before = _snapshot(_bindir(home))
+    run = FakeRun()
+    lines = commands.install_commands(repo, home, None, run, dry_run=True)
+    assert [line.status for line in lines] == ["would"]
+    assert run.calls == []
+    assert _snapshot(_bindir(home)) == before
+
+
 def test_symlink_form_failure_reports_the_cleaned_stderr(repo, home):
     err = "install.sh: \x1b[31m/x/.local/bin/cmux-work exists\nand is not a symlink\n"
     run = FakeRun(Result(1, "", err))

@@ -29,14 +29,26 @@ def install_commands(repo: Path, home: Path, python: Path | None, run, *, dry_ru
 
     A wrapper replaces only what cmux-work made itself (a symlink to the
     repo's own script, or an earlier wrapper); if either place holds anything
-    else, neither wrapper is written. A dry run reports what it would do and
-    changes nothing, but still reports a place it would refuse to touch.
+    else, neither wrapper is written. Before the symlink form, a wrapper an
+    earlier run wrote is taken out, since `install.sh` refuses any regular
+    file in its way; a file that is not ours stays for `install.sh` to refuse.
+    A dry run reports what it would do and changes nothing, but still
+    reports a place it would refuse to touch.
     """
     bindir = home / ".local" / "bin"
     where = shown(bindir, home)
     if python is None:
         if dry_run:
             return [Line("would", f"install {_BOTH} into {where}")]
+        for name in BIN_NAMES:
+            target = bindir / name
+            if target.is_symlink() or not _is_ours(target, repo / "bin" / name):
+                continue
+            try:
+                target.unlink()
+            except OSError as exc:
+                return [Line("failed", f"could not remove the old {clean(shown(target, home))}: "
+                                       f"{clean(exc.strerror or str(exc))}")]
         result = run([str(repo / "install.sh")])
         if result.code != 0:
             return [_script_failed(result)]
