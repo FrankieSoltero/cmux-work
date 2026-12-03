@@ -185,7 +185,14 @@ def plan_edit(text: str | None, cwd: str) -> Edit:
         edited = parse_jsonc(new_text)
     except ValueError:
         return Edit("manual", None, _UNEXPECTED)
-    if edited != {**data, **snippet(cwd)}:
+    try:
+        unexpected = edited != {**data, **snippet(cwd)}
+    except RecursionError:
+        # `json.loads` can accept nesting deeper than `==` can then walk, so
+        # the comparison may run out of stack where the parse did not. Such a
+        # file is reported as unparsable, as it would be a little deeper.
+        return Edit("invalid", None, _INVALID)
+    if unexpected:
         return Edit("manual", None, _UNEXPECTED)
     return Edit("insert", new_text, 'the entries go after the "schemaVersion" line')
 
@@ -195,7 +202,10 @@ def _has_all_entries(data: dict) -> bool:
     commands = data.get("commands")
     if not isinstance(commands, list):
         return False
-    names = {entry.get("name") for entry in commands if isinstance(entry, dict)}
+    # Only string names count: a list or object there could not go in a set,
+    # and cannot be one of ours anyway.
+    names = {entry["name"] for entry in commands
+             if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
     return all(name in names for name in ENTRY_NAMES)
 
 

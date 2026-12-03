@@ -177,10 +177,57 @@ def test_plan_edit_all_three_entries_present():
     ({"schemaVersion": 1, "commands": [{"name": "New session"}, {"name": "Home board"}]}, "commands"),
     ({"schemaVersion": 1, "commands": {"New session": {}}}, "commands"),
     ({"schemaVersion": 1, "terminal": {"autoResumeAgentSessions": False}}, "terminal"),
-], ids=["empty-commands", "two-of-three", "commands-not-a-list", "terminal-only"])
+    ({"schemaVersion": 1, "commands": [{"name": ["x"]}, {"name": {}}, {"name": 3}, "x"]}, "commands"),
+], ids=["empty-commands", "two-of-three", "commands-not-a-list", "terminal-only", "names-not-strings"])
 def test_plan_edit_foreign_keys_are_left_to_the_user(data, key):
     edit = cmuxjson.plan_edit(json.dumps(data, indent=2), CWD)
     assert edit == Edit("manual", None, f'the file already has a "{key}" key')
+
+
+# --- deep nesting that the parser still accepts ------------------------------------
+
+
+def _nested(kind: str, depth: int) -> str:
+    """A JSON value `depth` levels deep: objects `{"a": ...}` or lists `[...]`."""
+    if kind == "objects":
+        return '{"a": ' * depth + "1" + "}" * depth
+    return "[" * depth + "1" + "]" * depth
+
+
+# How deep `json.loads` goes before it gives up depends on the machine's stack,
+# so every depth in a wide range is tried rather than one chosen to be "too deep".
+DEPTHS = range(10_000, 100_001, 5_000)
+
+
+@pytest.mark.parametrize("kind", ["objects", "lists"])
+def test_deeply_nested_files_never_raise_out_of_plan_edit(kind):
+    for depth in DEPTHS:
+        value = _nested(kind, depth)
+        files = {
+            # The insert path: the edited text is parsed and compared again.
+            "insert": '{\n  "schemaVersion": 1,\n  "x": ' + value + "\n}\n",
+            # The foreign-key path, with the depth inside an entry.
+            "manual": '{\n  "schemaVersion": 1,\n  "commands": [{"name": "New session", "x": '
+                      + value + "}]\n}\n",
+            # The present path, with the depth beside the three entries.
+            "present": json.dumps({"schemaVersion": 1, **cmuxjson.snippet(CWD)})[:-1]
+                       + ', "x": ' + value + "}",
+        }
+        for path, text in files.items():
+            edit = cmuxjson.plan_edit(text, CWD)
+            assert edit.kind in (path, "invalid"), (kind, depth, path, edit)
+            if edit.kind == "invalid":
+                assert edit == Edit("invalid", None, "the file is not valid JSON with comments")
+
+
+@pytest.mark.parametrize("kind", ["objects", "lists"])
+def test_deeply_nested_files_parse_or_raise_value_error(kind):
+    for depth in DEPTHS:
+        try:
+            data = cmuxjson.parse_jsonc('{"x": ' + _nested(kind, depth) + "}")
+        except ValueError:
+            continue
+        assert list(data) == ["x"]
 
 
 # --- plan_edit: insert ------------------------------------------------------------
