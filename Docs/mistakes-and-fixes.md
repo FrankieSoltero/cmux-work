@@ -776,3 +776,71 @@ the line after `z` ends in `z` and has no `Try`, and the line after
 
 Also in zsh: a command kept in a variable (`G="python3 guard.py …"; $G …`)
 is not word-split, so nothing ran. Use a shell function instead.
+
+## 2026-12-02 — `work-status --dash` build findings
+
+Found while building the dashboard in a worktree: by task reviews, by the
+whole-branch review and by read-only renders on the owner's live board. All
+are fixed on the branch.
+
+### Mistake: a dashboard exactly as tall as the pane lost its header
+
+**What happened.** The height rule let the dashboard use every row of the
+pane. Each refresh clears the screen and writes text whose last line ends in
+a newline; a newline on the bottom row scrolls the screen up one line, so
+the header (the only sign the board is still refreshing) went off the top.
+No test saw it, because tests count lines and do not model a terminal.
+
+**What to do instead.** A screen that is redrawn in place may use at most
+the pane's height minus 1 lines. `_fit` in `cmuxwork/dashboard.py` budgets
+that; pinned by `test_board_exactly_as_tall_as_the_pane_loses_panels`.
+
+### Mistake: the Today line was cut mid-clause at the real pane width
+
+**What happened.** With the fixture's small numbers the Today line fitted in
+81 columns. On the live board, with thousands of tool calls, it was 82 or
+more and ended in `(longes…`. Every reviewer had passed the panel; the first
+render on live data showed it.
+
+**What to do instead.** Render a new screen once on real data at the real
+pane size (81 x 52 for the `Home` board) before the last review, and test
+lines with realistic large numbers at that width. The line now drops its
+`(longest …)` part when the pane is too narrow for it.
+
+### Mistake: text padded to a column's full width ran into the next column
+
+**What happened.** The plan said a name is "shortened to 16" and "padded to
+16". A 16-character project name then touched the next column with no space.
+
+**What to do instead.** Shorten text to the column's width minus 1, in one
+shared helper (`_cell` in `cmuxwork/dashboard.py`), so every column ends in
+at least one space.
+
+### Surprise: `json.loads` raises `RecursionError` on a deeply nested line
+
+A line of about 100,000 nested brackets makes `json.loads` raise
+`RecursionError`, which is not a `ValueError`. The new log reader catches it
+and skips the line (`_event` in `cmuxwork/history.py`); without that, every
+refresh would have failed on the same line until the log rotated twice.
+`sessions.load_sessions` reads the same log through `_parse_event`, which
+catches only `ValueError`, so the older modes are still exposed to it. Not
+changed on this branch.
+
+### Observation: the store's numbers can be values a float cannot hold
+
+`claude-hook-sessions.json` is parsed by `json`, which accepts `Infinity`,
+`NaN` and integers of any size. `float()` of a 400-digit integer raises
+`OverflowError`. `_started_at` in `cmuxwork/sessions.py` treats all of these
+as "no start time". The older `_as_float` (used for `updatedAt`) does not:
+a huge integer raises inside `load_sessions`, and `Infinity` reaches
+`format_age`, which then raises. Not changed on this branch.
+
+### Observation: plan rules that later tasks made untestable as written
+
+Tests written for the first dashboard panel compared the whole output, so
+each later panel forced small edits to them, although the plan allowed test
+edits in two tasks only. A reviewer caught one edit that loosened a check
+(an equality on the last line became a membership test). For a screen built
+panel by panel, write each panel's tests against that panel's lines from the
+start, and have the reviewer compare every edited assertion with its
+original.
