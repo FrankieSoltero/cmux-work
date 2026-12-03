@@ -4,8 +4,13 @@ The log is read in full once and after that only the bytes appended since the
 last read. When cmux rotates the log (the current file is replaced) or the
 file shrinks, everything kept is dropped and both files are read again from
 the start. Events live in memory only; nothing is written.
+
+`build_activity` turns the kept events into one lane of 5-minute cells per
+live session and the day's totals.
 """
+import math
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -21,6 +26,14 @@ HOOK_PREFIX = "agent.hook."
 _HOOK_PREFIX_BYTES = HOOK_PREFIX.encode("utf-8")
 PHASE_KEY = "phase"
 
+TOOL_EVENT = "agent.hook.PreToolUse"
+PROMPT_EVENT = "agent.hook.UserPromptSubmit"
+
+# The state of a cell that ends at or before its session started.
+NO_SESSION_CELL = "none"
+# When two states fill a cell equally, the first of these wins.
+_STATE_PRIORITY = (sessions.NEEDS_INPUT, sessions.RUNNING, sessions.IDLE)
+
 
 @dataclass(frozen=True)
 class Event:
@@ -31,6 +44,33 @@ class Event:
     # `sessions.next_state`; prompts, tool input and every other payload
     # field are dropped as the line is read.
     payload: dict
+
+
+@dataclass(frozen=True)
+class Cell:
+    # One of the three session states, or NO_SESSION_CELL.
+    state: str
+    tool_calls: int
+
+
+@dataclass(frozen=True)
+class Totals:
+    # The totals count events at or after `since`: local midnight, or the
+    # first logged event when the logs start later (then `partial` is True).
+    since: float
+    partial: bool
+    tool_calls: int
+    prompts: int
+    waited_seconds: float
+    longest_wait_seconds: float
+
+
+@dataclass(frozen=True)
+class Activity:
+    # The start time of the first cell; every lane has the same cell count.
+    start: float
+    lanes: dict[str, tuple[Cell, ...]]
+    totals: Totals
 
 
 def local_midnight(now: float) -> float:
@@ -120,6 +160,13 @@ class Reader:
         self._events = [event for event in self._events if event.at >= cutoff]
         return list(self._events)
 
+    def activity(self, started: Mapping[str, float | None], now: float, cells: int) -> Activity | None:
+        """`build_activity` over the events read by `poll`; None when `poll` fails."""
+        events = self.poll(now)
+        if events is None:
+            return None
+        return build_activity(events, started, now, cells)
+
     @staticmethod
     def _read_rotated(path) -> list[Event]:
         """The events of the rotated log file; none when it is missing or unreadable.
@@ -134,3 +181,163 @@ class Reader:
         except OSError:
             return []
         return events
+
+
+class _Lane:
+    """What one live session's events say about its cells, gathered in one pass."""
+
+    def __init__(self) -> None:
+        # (state, time) for the idle state every session starts in, then for
+        # each event that changed the state, in list order.
+        self.changes: list[tuple[str, float]] = [(sessions.IDLE, -math.inf)]
+        self.tool_times: list[float] = []
+        self.first_at: float | None = None
+
+
+def _clipped(begin: float, end: float, since: float, now: float) -> float:
+    """Seconds of [begin, end] inside [since, now]; zero when none or negative."""
+    return max(0.0, min(end, now) - max(begin, since))
+
+
+def _majority(seconds: list[float], fallback: str) -> str:
+    """The state with the most seconds, ties to the earlier in `_STATE_PRIORITY`.
+
+    `fallback` is used when no state has any time in the cell, which happens
+    only to the last cell when `now` is exactly its start.
+    """
+    best, best_seconds = fallback, 0.0
+    for state, amount in zip(_STATE_PRIORITY, seconds):
+        if amount > best_seconds:
+            best, best_seconds = state, amount
+    return best
+
+
+def _lane_cells(lane: _Lane, lane_start: float | None, grid_start: float, cells: int, now: float) -> tuple[Cell, ...]:
+    """One session's cells, from its state changes and tool-call times."""
+    if lane_start is None:
+        return (Cell(NO_SESSION_CELL, 0),) * cells
+    grid_end = grid_start + cells * CELL_SECONDS
+    # Only time at or after the session's start and before now is weighed.
+    low = max(lane_start, grid_start)
+    high = min(now, grid_end)
+    # The state in effect at this instant decides the last cell when none of
+    # it lies before now.
+    probe = max(grid_end - CELL_SECONDS, lane_start)
+    probe_state = sessions.IDLE
+    seconds = [[0.0] * len(_STATE_PRIORITY) for _ in range(cells)]
+    covered = -math.inf
+    changes = lane.changes
+    for position, (state, begin) in enumerate(changes):
+        end = changes[position + 1][1] if position + 1 < len(changes) else math.inf
+        # With events out of time order a state can begin before the previous
+        # one ended. Time already given to an earlier state keeps it, so no
+        # second counts twice and the work stays proportional to the cells.
+        begin = max(begin, covered)
+        if end <= begin:
+            continue
+        covered = end
+        if begin <= probe < end:
+            probe_state = state
+        lo, hi = max(begin, low), min(end, high)
+        if lo >= hi:
+            continue
+        rank = _STATE_PRIORITY.index(state)
+        index = int((lo - grid_start) // CELL_SECONDS)
+        while index < cells:
+            cell_start = grid_start + index * CELL_SECONDS
+            if cell_start >= hi:
+                break
+            seconds[index][rank] += min(hi, cell_start + CELL_SECONDS) - max(lo, cell_start)
+            index += 1
+
+    calls = [0] * cells
+    for at in lane.tool_times:
+        offset = at - grid_start
+        if 0 <= offset < cells * CELL_SECONDS:
+            calls[min(cells - 1, int(offset // CELL_SECONDS))] += 1
+
+    result = []
+    for index in range(cells):
+        if grid_start + (index + 1) * CELL_SECONDS <= lane_start:
+            result.append(Cell(NO_SESSION_CELL, 0))
+        else:
+            result.append(Cell(_majority(seconds[index], probe_state), calls[index]))
+    return tuple(result)
+
+
+def build_activity(events: list[Event], started: Mapping[str, float | None], now: float, cells: int) -> Activity:
+    """Each live session's cells and the day's totals, from the kept events.
+
+    `started` maps each live session's store id (without `claude-`) to its
+    start time, or None when unknown (then its first event is its start).
+    Events are taken in list order, as `sessions.load_sessions` takes them,
+    and each session's state follows `sessions.next_state` from idle. An
+    event id that is not a key of `started` is in no lane, and counts in the
+    totals only when it starts with `claude-` (a Claude session that ended).
+    A wait runs from entering needs_input to the session's next event that
+    changes its state; one still open at the end runs to `now` for a live
+    session and is dropped for an ended one. Pure: no files, no clock.
+    """
+    cells = max(1, min(MAX_CELLS, cells))
+    grid_start = float((math.floor(now / CELL_SECONDS) - (cells - 1)) * CELL_SECONDS)
+
+    midnight = local_midnight(now)
+    first = min((event.at for event in events), default=None)
+    since = midnight if first is None else max(midnight, first)
+    partial = first is not None and first > midnight
+
+    lanes = {key: _Lane() for key in started}
+    states: dict[str, str] = {}
+    wait_starts: dict[str, float] = {}
+    waits: list[float] = []
+    tool_calls = prompts = 0
+    for event in events:
+        # The same id matching as load_sessions: the store id, bare or with `claude-`.
+        lane_id = sessions._store_session_id(event.session_id, started)
+        if lane_id is None and not event.session_id.startswith(sessions.EVENT_ID_PREFIX):
+            continue
+        key = event.session_id if lane_id is None else lane_id
+        if event.at >= since:
+            if event.name == TOOL_EVENT:
+                tool_calls += 1
+            elif event.name == PROMPT_EVENT:
+                prompts += 1
+        lane = None if lane_id is None else lanes[lane_id]
+        if lane is not None:
+            if lane.first_at is None or event.at < lane.first_at:
+                lane.first_at = event.at
+            if event.name == TOOL_EVENT:
+                lane.tool_times.append(event.at)
+
+        old = states.get(key, sessions.IDLE)
+        new = sessions.next_state(old, event.name, event.payload)
+        if new is None or new == old:
+            # No change: a wait goes on through a repeated block or a
+            # permission request's "completed" event.
+            continue
+        states[key] = new
+        if old == sessions.NEEDS_INPUT:
+            waits.append(_clipped(wait_starts.pop(key), event.at, since, now))
+        if new == sessions.NEEDS_INPUT:
+            wait_starts[key] = event.at
+        if lane is not None:
+            lane.changes.append((new, event.at))
+
+    for key, began in wait_starts.items():
+        if key in started:
+            waits.append(_clipped(began, now, since, now))
+
+    activity_lanes = {}
+    for key, lane in lanes.items():
+        lane_start = started[key] if started[key] is not None else lane.first_at
+        activity_lanes[key] = _lane_cells(lane, lane_start, grid_start, cells, now)
+
+    totals = Totals(
+        since=since,
+        partial=partial,
+        tool_calls=tool_calls,
+        prompts=prompts,
+        waited_seconds=math.fsum(waits),
+        longest_wait_seconds=max(waits, default=0.0),
+    )
+    return Activity(start=grid_start, lanes=activity_lanes, totals=totals)
