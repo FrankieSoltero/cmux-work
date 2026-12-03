@@ -47,9 +47,10 @@ _HIDE_ORDER = ("Branch", "Handoff")
 _REPLACEMENT = "?"
 
 PROG = "work-status"
-USAGE = "usage: work-status [--watch | --json]"
+USAGE = "usage: work-status [--watch | --json | --dash]"
 _WATCH_FLAG = "--watch"
 _JSON_FLAG = "--json"
+_DASH_FLAG = "--dash"
 # What build_board raises when cmux or the process table cannot be read.
 _BOARD_ERRORS = (cmux.CmuxError, subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError)
 
@@ -445,6 +446,21 @@ def _width() -> int | None:
         return None
 
 
+def _height() -> int | None:
+    """The terminal's row count, or None when stdout is not a terminal or has no size.
+
+    A seam like `_width`: tests replace it, and it is read each time the
+    dashboard is drawn. A size of 0 rows or fewer counts as no size.
+    """
+    if not sys.stdout.isatty():
+        return None
+    try:
+        lines = os.get_terminal_size(sys.stdout.fileno()).lines
+    except (OSError, ValueError):  # io.UnsupportedOperation is both
+        return None
+    return lines if lines > 0 else None
+
+
 def _use_colour() -> bool:
     return sys.stdout.isatty() and "NO_COLOR" not in os.environ
 
@@ -512,6 +528,50 @@ def _watch() -> int:
         return config.EXIT_OK
 
 
+def _dash() -> int:
+    """Redraw the dashboard, sync descriptions and sleep, until Ctrl-C.
+
+    Like `_watch`, but the screen is `dashboard.render`, with the day's
+    activity from cmux's event log. The dashboard and history modules are
+    imported here, not at the top: the other modes never need them, and
+    `dashboard` imports this module.
+    """
+    from cmuxwork import dashboard, history
+
+    reader = history.Reader()  # one for the whole run: it reads the log incrementally
+    first = True
+    try:
+        while True:
+            try:
+                now = _now()
+                rows, parked = board.build_board(now)
+            except _BOARD_ERRORS as exc:
+                _error(exc)
+            else:
+                escapes = _use_colour()
+                width = _width()  # both read on every redraw, so a resize shows at the next one
+                height = _height()
+                started = {
+                    info.session_id: info.started_at
+                    for row in rows for info in row.sessions if info.session_id is not None
+                }
+                activity = reader.activity(started, now, dashboard.lane_cells(width))
+                text = dashboard.render(rows, parked, activity, now, color=escapes,
+                                        width=width, height=height)
+                if escapes:
+                    sys.stdout.write(_CLEAR_SCREEN)
+                elif not first:
+                    sys.stdout.write("\n")
+                sys.stdout.write(text)
+                sys.stdout.flush()
+                first = False
+                # The same workspace-description update `--watch` makes, on purpose.
+                sync_descriptions(rows)
+            _sleep(config.WATCH_INTERVAL_SECONDS)
+    except KeyboardInterrupt:
+        return config.EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else list(argv)
     if not args:
@@ -520,9 +580,12 @@ def main(argv: list[str] | None = None) -> int:
         return _watch()
     if args == [_JSON_FLAG]:
         return _json_once()
-    unknown = next((a for a in args if a not in (_WATCH_FLAG, _JSON_FLAG)), None)
+    if args == [_DASH_FLAG]:
+        return _dash()
+    flags = (_WATCH_FLAG, _JSON_FLAG, _DASH_FLAG)
+    unknown = next((a for a in args if a not in flags), None)
     if unknown is None:
-        problem = f"give at most one of {_WATCH_FLAG}, {_JSON_FLAG}"
+        problem = f"give at most one of {', '.join(flags)}"
     else:
         problem = f"unknown argument {_clean(unknown)}"
     print(f"{PROG}: {problem}\n{USAGE}", file=sys.stderr)

@@ -8,13 +8,15 @@ The clock and sleep go through `status_cli._now` / `status_cli._sleep`.
 """
 import io
 import json
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from cmuxwork import board, cmux, config, discovery, sessions, status_cli
+from cmuxwork import board, cmux, config, dashboard, discovery, history, sessions, status_cli
 from cmuxwork.board import ParkedRow, Row, SessionInfo
 from cmuxwork.cmux import CmuxError
 
@@ -774,7 +776,7 @@ def test_json_with_watch(driver, sources, capsys, argv):
 
 
 def test_usage_text():
-    assert status_cli.USAGE == "usage: work-status [--watch | --json]"
+    assert status_cli.USAGE == "usage: work-status [--watch | --json | --dash]"
 
 
 # --- --json: each session of a row (multi-session) -----------------------------------
@@ -1459,3 +1461,312 @@ def test_fit_watch_syncs_the_full_rows(driver, monkeypatch, capsys):
     assert "Write the q…" in capsys.readouterr().out
     assert driver.synced == [rows]
     assert driver.synced[0][0].doing == EXAMPLE_DOING
+
+
+# --- --dash: the dashboard mode ---------------------------------------------------------
+
+REPO = Path(__file__).resolve().parent.parent
+TWO_FLAGS = ("work-status: give at most one of --watch, --json, --dash\n"
+             "usage: work-status [--watch | --json | --dash]\n")
+
+
+def dash_rows() -> list[Row]:
+    """Two rows whose sessions carry ids and start times; one session has no id."""
+    return [
+        row("alpha", state="running", doing="Write the report", sessions=(
+            info(state="running", doing="Write the report", session_id="s1",
+                 started_at=NOW - 3600),
+            info("w1", session_id=None, started_at=NOW - 60),
+        )),
+        row("beta", state="needs_input", flags=("stale",), sessions=(
+            info(state="needs_input", session_id="s3", started_at=None),
+        )),
+    ]
+
+
+DASH_STARTED = {"s1": NOW - 3600, "s3": None}
+
+
+class FakeReader:
+    """Stands in for `history.Reader`: records each construction and each `activity` call.
+
+    `activity` answers None when `unavailable` is set, else a real `Activity`
+    built from no events, so no event log is ever read.
+    """
+
+    made: list = []
+    unavailable = False
+
+    def __init__(self):
+        self.calls: list[tuple[dict, float, int]] = []
+        FakeReader.made.append(self)
+
+    def activity(self, started, now, cells):
+        self.calls.append((dict(started), now, cells))
+        if FakeReader.unavailable:
+            return None
+        return history.build_activity([], started, now, cells)
+
+
+@pytest.fixture
+def readers(monkeypatch):
+    monkeypatch.setattr(FakeReader, "made", [])
+    monkeypatch.setattr(FakeReader, "unavailable", False)
+    monkeypatch.setattr(history, "Reader", FakeReader)
+    return FakeReader.made
+
+
+class Renders:
+    """Stands in for `dashboard.render`: records its arguments, returns `draw N` lines."""
+
+    def __init__(self, events=None):
+        self.calls: list[tuple[tuple, dict]] = []
+        self.events = events
+
+    def __call__(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        if self.events is not None:
+            self.events.append(("render", kwargs))
+        return f"draw {len(self.calls)}\n"
+
+
+@pytest.fixture
+def renders(monkeypatch):
+    r = Renders()
+    monkeypatch.setattr(dashboard, "render", r)
+    return r
+
+
+def test_dash_flag():
+    assert status_cli._DASH_FLAG == "--dash"
+
+
+def test_dash_dispatch(driver, monkeypatch):
+    calls = []
+    monkeypatch.setattr(status_cli, "_dash", lambda: calls.append("dash") or 7)
+    assert status_cli.main(["--dash"]) == 7
+    assert calls == ["dash"]
+    assert driver.board_calls == []
+
+
+@pytest.mark.parametrize("argv", [
+    ["--watch", "--json"], ["--json", "--watch"], ["--watch", "--dash"],
+    ["--dash", "--watch"], ["--json", "--dash"], ["--dash", "--json"],
+    ["--watch", "--json", "--dash"], ["--dash", "--dash"],
+])
+def test_dash_two_flags(driver, capsys, argv):
+    assert status_cli.main(argv) == config.EXIT_USAGE
+    out = capsys.readouterr()
+    assert out.err == TWO_FLAGS
+    assert out.out == ""
+    assert driver.board_calls == []
+
+
+@pytest.mark.parametrize("argv", [["--x"], ["--dash", "--x"]])
+def test_dash_unknown_flag(driver, capsys, argv):
+    assert status_cli.main(argv) == config.EXIT_USAGE
+    assert capsys.readouterr().err == (
+        "work-status: unknown argument --x\nusage: work-status [--watch | --json | --dash]\n")
+
+
+def test_dash_lazy_import(tmp_path):
+    # A fresh interpreter: the test process has already imported both modules.
+    code = (
+        "import sys\n"
+        "from cmuxwork import board, status_cli\n"
+        "lazy = ('cmuxwork.dashboard', 'cmuxwork.history')\n"
+        "print([m for m in lazy if m in sys.modules], file=sys.stderr)\n"
+        "board.build_board = lambda now: ([], [])\n"
+        "status_cli.sync_descriptions = lambda rows: None\n"
+        "def stop(seconds):\n"
+        "    raise KeyboardInterrupt\n"
+        "status_cli._sleep = stop\n"
+        "code = status_cli._dash()\n"
+        "print([m for m in lazy if m in sys.modules], code, file=sys.stderr)\n"
+    )
+    # A private, empty records folder: the real event log is never read.
+    env = {**os.environ, "CMUX_WORK_CMUXTERM_DIR": str(tmp_path / "cmuxterm")}
+    result = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=env,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.splitlines() == [
+        "[]", "['cmuxwork.dashboard', 'cmuxwork.history'] 0"]
+    assert "No projects open." in result.stdout          # _dash drew the dashboard
+
+
+def test_dash_one_reader(driver, readers, renders, capsys):
+    driver.results = [(dash_rows(), [])] * 3
+    driver.max_sleeps = 3
+    assert status_cli._dash() == config.EXIT_OK
+    assert len(readers) == 1
+    assert len(readers[0].calls) == 3
+    assert len(renders.calls) == 3
+
+
+def test_dash_each_refresh(driver, readers, monkeypatch):
+    events: list = []
+
+    class Screen(TTY):
+        def write(self, text):
+            events.append(("write", text))
+            return super().write(text)
+
+        def flush(self):
+            events.append(("flush",))
+
+    def sleep(seconds):
+        events.append(("sleep", seconds))
+        driver.sleep(seconds)
+
+    rows, parked = dash_rows(), [parked_row()]
+    driver.results = [(rows, parked)]
+    render = Renders(events)
+    monkeypatch.setattr(dashboard, "render", render)
+    monkeypatch.setattr("sys.stdout", Screen())
+    monkeypatch.setattr(status_cli, "_use_colour", lambda: True)
+    monkeypatch.setattr(status_cli, "_width", lambda: 81)
+    monkeypatch.setattr(status_cli, "_height", lambda: 40)
+    monkeypatch.setattr(status_cli, "sync_descriptions", lambda r: events.append(("sync", r)))
+    monkeypatch.setattr(status_cli, "_sleep", sleep)
+    assert status_cli._dash() == config.EXIT_OK
+
+    assert readers[0].calls == [(DASH_STARTED, NOW, dashboard.lane_cells(81))]
+    (args, kwargs), = render.calls
+    assert args[0] is rows and args[1] is parked and args[3] == NOW
+    assert args[2] == history.build_activity([], DASH_STARTED, NOW, dashboard.lane_cells(81))
+    assert kwargs == {"color": True, "width": 81, "height": 40}
+    assert events == [
+        ("render", kwargs),
+        ("write", status_cli._CLEAR_SCREEN),
+        ("write", "draw 1\n"),
+        ("flush",),
+        ("sync", rows),
+        ("sleep", config.WATCH_INTERVAL_SECONDS),
+    ]
+
+
+@pytest.mark.parametrize("colour, expected", [
+    (True, "\x1b[2J\x1b[Hdraw 1\n\x1b[2J\x1b[Hdraw 2\n"),
+    (False, "draw 1\n\ndraw 2\n"),
+])
+def test_dash_screen_clearing(driver, readers, renders, monkeypatch, colour, expected):
+    stdout = TTY()
+    monkeypatch.setattr("sys.stdout", stdout)
+    monkeypatch.setattr(status_cli, "_use_colour", lambda: colour)
+    driver.results = [(dash_rows(), []), (dash_rows(), [])]
+    driver.max_sleeps = 2
+    assert status_cli._dash() == config.EXIT_OK
+    assert stdout.getvalue() == expected
+    assert [kwargs["color"] for _, kwargs in renders.calls] == [colour, colour]
+
+
+@pytest.mark.parametrize("error", BOARD_ERRORS, ids=type)
+def test_dash_board_error(driver, readers, renders, capsys, error):
+    rows = dash_rows()
+    driver.results = [error, (rows, [])]
+    driver.max_sleeps = 2
+    assert status_cli._dash() == config.EXIT_OK
+    out = capsys.readouterr()
+    assert out.err == f"work-status: {error}\n"
+    assert out.out == "draw 1\n"                 # only the good refresh drew
+    assert len(renders.calls) == 1
+    assert len(readers[0].calls) == 1
+    assert driver.synced == [rows]
+    assert driver.sleeps == [config.WATCH_INTERVAL_SECONDS] * 2
+
+
+def test_dash_history_unavailable(driver, readers, monkeypatch, capsys):
+    monkeypatch.setattr(FakeReader, "unavailable", True)
+    rows = dash_rows()
+    driver.results = [(rows, [])]
+    assert status_cli._dash() == config.EXIT_OK
+    out = capsys.readouterr().out
+    assert out == dashboard.render(rows, [], None, NOW, color=False, width=None, height=None)
+    assert "activity unavailable" in out
+    assert driver.synced == [rows]
+
+
+@pytest.mark.parametrize("where", ["sleep", "build_board"])
+def test_dash_ctrl_c(driver, readers, renders, capsys, where):
+    driver.results = [(dash_rows(), [])] if where == "sleep" else [KeyboardInterrupt()]
+    assert status_cli._dash() == config.EXIT_OK
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_dash_reads_the_size_on_every_refresh(driver, readers, renders, monkeypatch, capsys):
+    widths, heights = Widths(80, 50), Widths(40, 20)
+    monkeypatch.setattr(status_cli, "_width", widths)
+    monkeypatch.setattr(status_cli, "_height", heights)
+    driver.results = [(dash_rows(), []), (dash_rows(), [])]
+    driver.max_sleeps = 2
+    assert status_cli._dash() == config.EXIT_OK
+    assert [(k["width"], k["height"]) for _, k in renders.calls] == [(80, 40), (50, 20)]
+    assert [cells for _, _, cells in readers[0].calls] == [
+        dashboard.lane_cells(80), dashboard.lane_cells(50)]
+    assert (widths.calls, heights.calls) == (2, 2)
+
+
+def test_dash_piped_run(driver, readers, capsys):
+    # The real seams and the real dashboard: captured stdout is not a terminal.
+    driver.results = [(dash_rows(), [parked_row()])]
+    assert status_cli._dash() == config.EXIT_OK
+    out = capsys.readouterr().out
+    assert "alpha" in out and "beta" in out
+    assert "\x1b" not in out
+    assert out.endswith("\n")
+
+
+def test_dash_leaves_watch_alone(driver, readers, capsys):
+    rows = dash_rows()
+    driver.results = [(rows, [])]
+    assert status_cli.main(["--watch"]) == 0
+    assert capsys.readouterr().out == status_cli.render(rows, [], NOW, color=False,
+                                                        watching=True)
+    assert readers == []
+
+
+def test_height_seam_terminal(monkeypatch):
+    asked = []
+
+    def get_terminal_size(fd):
+        asked.append(fd)
+        return status_cli.os.terminal_size((81, 24))
+
+    monkeypatch.setattr("sys.stdout", SizedTTY())
+    monkeypatch.setattr(status_cli.os, "get_terminal_size", get_terminal_size)
+    assert status_cli._height() == 24
+    assert asked == [1]
+
+
+def test_height_seam_not_a_terminal(monkeypatch):
+    def get_terminal_size(*_args):
+        raise AssertionError("the size must not be asked for when stdout is not a terminal")
+
+    piped = io.StringIO()
+    piped.fileno = lambda: 1           # a real descriptor, but not a terminal
+    monkeypatch.setattr("sys.stdout", piped)
+    monkeypatch.setattr(status_cli.os, "get_terminal_size", get_terminal_size)
+    assert status_cli._height() is None
+
+
+@pytest.mark.parametrize("error", [OSError("no size"), ValueError("bad fd")], ids=type)
+def test_height_seam_size_unreadable(monkeypatch, error):
+    def get_terminal_size(*_args):
+        raise error
+
+    monkeypatch.setattr("sys.stdout", SizedTTY())
+    monkeypatch.setattr(status_cli.os, "get_terminal_size", get_terminal_size)
+    assert status_cli._height() is None
+
+
+def test_height_seam_fileno_unsupported(monkeypatch):
+    monkeypatch.setattr("sys.stdout", TTY())
+    assert status_cli._height() is None
+
+
+@pytest.mark.parametrize("lines", [0, -1])
+def test_height_seam_no_rows_is_none(monkeypatch, lines):
+    monkeypatch.setattr("sys.stdout", SizedTTY())
+    monkeypatch.setattr(status_cli.os, "get_terminal_size",
+                        lambda fd: status_cli.os.terminal_size((81, lines)))
+    assert status_cli._height() is None
