@@ -50,14 +50,25 @@ A project is a folder directly inside the code folder, which is `~/Desktop/Code`
 - `cmux-work add <project>`: add a worker session to an open project. The project must be open in exactly one workspace, be the top folder of a git repository and have a Claude session open in it, and it can have at most 3 workers. The worker gets its own git worktree and branch (see `### Workers`). If that worktree already exists, it is reused. The new pane goes into a two-row grid (see `### Workers`), your selected workspace is shown again afterwards, and the command waits for the worker to start. It prints `Added <worker> to <project> (worktree <worktree name>, branch <branch>)`.
 - `cmux-work stop <project> --worker <name>`: stop one worker (`w1`, `w2` or `w3`) of an open project: it hands off, exits that worker's Claude and closes only its pane. The workspace stays open and the worker's worktree and branch are kept. The project's main session cannot be stopped on its own; `cmux-work stop <project>` stops it together with every worker.
 - `cmux-work forget <project>`: remove a known project that is not open from cmux-work's own list (`~/.config/cmux-work/projects.json`). The project's folder and files are not touched. It refuses if the project is open.
-- `cmux-work home`: create or focus the pinned `Home` workspace, which runs `work-status --watch` on the left and the master agent, in auto mode, on the right (see the next section).
+- `cmux-work home`: create or focus the pinned `Home` workspace, which runs `work-status --dash` on the left and the master agent, in auto mode, on the right (see the next section).
 - `cmux-work watch`: print one line each time a project session starts or stops waiting on a prompt: `needs-input <project>` or `resolved <project>`. Projects already waiting when it starts are announced first. It checks every 10 seconds and runs until Ctrl-C. It only reads; it types nothing and closes nothing.
 - `cmux-work watch --wait`: the same lines, but the projects waiting at start are a silent baseline. It prints nothing while the set of waiting projects stays the same, and the first time it changes it prints the change and exits with code 0. The Home master agent runs this form.
 - `work-status`: print the status board once: each open project's state, what it is doing, last activity, branch, handoff age and flags, then parked projects.
 - `work-status --watch`: redraw the board every 10 seconds until Ctrl-C, and set each workspace's description to what its session is doing.
+- `work-status --dash`: redraw a dashboard every 10 seconds until Ctrl-C, and set each workspace's description to what its session is doing, as `--watch` does. It has six panels: a bar of the session states with their counts; Needs you, the sessions that wait on you or carry a flag, with the reason and how long; Sessions, one line per session with its state, what it is doing and when it was last active; Activity, a lane of 5-minute cells for each session, showing whether it was working (taller is more tool calls), waiting on you or idle; Repos, each open and parked project's branch, uncommitted files, handoff age and session; and Today, the day's tool calls, prompts and time spent waiting on you.
 - `work-status --json`: print the board once as a single line of JSON: `generated_at`, `rows` (one per open project: `project`, `state`, `doing`, `last_active`, `branch`, `dirty`, `handoff_at`, `flags`, `in_cmux`, `instructed`) and `parked`. `instructed` is `true` when the session was started by `cmux-work` with the report-in instruction (see the next section).
 
 In a terminal, `work-status` and `work-status --watch` fit the board to the terminal's width, so it does not wrap (a character that takes two columns, such as most emoji and CJK, can still push a line over). When the board is too wide it gives way in this order, stopping as soon as it fits: the `Doing` text is shortened with `…`; then the `Branch` column is hidden, then the `Handoff` column; then project names are shortened with `…`; anything still too long is cut at the edge with `…`. The `Project`, `State`, `Last active` and `Flags` columns are never hidden, but in a very narrow terminal the cut at the edge can still remove the end of a row, `Flags` first. The Parked list hides its own `Branch` column, then `Handoff`, the same way. When a column is hidden, the board says so in a line under the table that begins `narrow view:` and names the hidden columns (for example `Branch, Handoff`). A terminal narrower than 30 characters is treated as 30 wide. `--watch` picks up a new width at its next refresh. Output that is piped or redirected is not shortened, and `--json` is unchanged.
+
+`work-status --dash` fits the pane's width and height on every redraw. The Activity lanes show as many 5-minute cells as fit the width. Text that fills a column is shortened so a space always separates columns. Under 60 columns Repos drops its Branch column, and under 45 columns its Handoff column too. When every project is parked there is no session to list, so the Sessions panel is left out. When the pane is too short, the panels Today, Repos and Activity are left out in that order, and a line says which. A pane one line too short loses Today and Repos together, because the line that says what was left out takes the room Today frees. With `NO_COLOR` set, or when the output is piped, `work-status --dash` prints no escape sequences. Its first draw reads both of cmux's log files once; later draws read only what was added.
+
+What `work-status --dash` does not show:
+
+- The time a session waited on you runs until its state next changes in the log, so it includes the run time of a command you approved.
+- History reaches back only as far as cmux's two log files. When they start after midnight, Today is labelled `since HH:MM`.
+- Sessions outside cmux have no lane in Activity.
+- Past cells come from the log's events alone, so the board's sidebar correction for a session whose state is now `needs input` is not applied to them.
+- Today counts every Claude session cmux logged, the master's included.
 
 Do not set `CMUX_WORK_EPHEMERAL=1` when you run these commands by hand inside a cmux terminal. It makes a successful command close the workspace it was run from. It exists for the command palette's temporary launcher workspaces.
 
@@ -170,7 +181,7 @@ There is no off switch. Closing the master's pane ends it. Run `cmux-work home` 
 
 After updating, restart what is already running, because running processes keep their old code and a session reads its instructions only when it starts:
 
-- the board in `Home`: Ctrl-C in its pane, then `work-status --watch`;
+- the board in `Home`: Ctrl-C in its pane, then `work-status --dash`. A `Home` opened before this version keeps `work-status --watch` until its board pane is restarted this way;
 - the master: close its pane, then run `cmux-work home`;
 - each open project: `cmux-work stop <project>`, then `cmux-work <project>`.
 
