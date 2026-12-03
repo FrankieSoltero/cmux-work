@@ -635,6 +635,17 @@ def test_started_at_unusable_is_none(write_store, started_at):
     assert loaded["sess-x"].started_at is None
 
 
+@pytest.mark.parametrize("started_at", [float("inf"), float("-inf"), float("nan")])
+def test_started_at_not_finite_is_none(write_store, tmp_path, started_at):
+    # Python's json reads `Infinity`, `-Infinity` and `NaN` in the store as
+    # floats; none of them is a time, so the start time is unknown.
+    entry = _store_entry("sess-x", cwd="/synthetic/code/scratch")
+    entry["startedAt"] = started_at
+    loaded = write_store(entry)
+    assert f'"startedAt": {json.dumps(started_at)}' in (tmp_path / "claude-hook-sessions.json").read_text()
+    assert loaded["sess-x"].started_at is None
+
+
 def test_session_started_at_defaults_to_none():
     # Constructors written before the start time existed keep working.
     session = sessions.Session("sess-x", "WS-0101", None, Path("/synthetic/code/scratch"), None, "idle", 0.0)

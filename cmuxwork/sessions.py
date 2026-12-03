@@ -1,5 +1,6 @@
 """Live Claude sessions and their state, from cmux's records and the process table."""
 import json
+import math
 import os
 import subprocess
 from dataclasses import dataclass
@@ -219,9 +220,13 @@ def _as_float(value: object) -> float:
 
 
 def _started_at(value: object) -> float | None:
-    """A store `startedAt` as epoch seconds, or None when it is not a positive number."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
-        return float(value)
+    """A store `startedAt` as epoch seconds, or None when it is not a positive finite number.
+
+    Python's json reads `Infinity` and `NaN` as floats; neither is a time.
+    """
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if value > 0 and math.isfinite(value):
+            return float(value)
     return None
 
 
