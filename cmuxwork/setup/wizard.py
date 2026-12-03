@@ -39,6 +39,13 @@ NEXT_UNDO = "to undo: ./setup --uninstall"
 FOLDER_MISSING = "{folder} does not exist yet"
 PATH_ALREADY_SET = "~/.local/bin is already on your PATH"
 PATH_BY_HAND = "add this line to your shell profile: {line}"
+# When the PATH step does not run and ~/.local/bin is not on PATH, the
+# `Next:` advice to run cmux-work would end in "command not found".
+PATH_NOT_FOUND = ("~/.local/bin is not on your PATH, so cmux-work will not be found; "
+                  "run ./setup --fix-path, or open a new terminal if your shell profile already adds it")
+# For a shell with no profile setup can edit, where --fix-path cannot help.
+PATH_NOT_FOUND_BY_HAND = ("~/.local/bin is not on your PATH, so cmux-work will not be found; "
+                          "add ~/.local/bin to your PATH in your shell's startup file")
 HOME_OUTSIDE_CMUX = "run cmux-work home in a cmux terminal"
 HOME_NOT_READY = "Home needs cmux and Claude Code; install them, then run cmux-work home"
 HOME_WOULD = "open Home"
@@ -194,7 +201,11 @@ class _Steps:
 
     def _path_line(self) -> list[Line]:
         if not self.chosen.fix_path:
-            return []
+            if self.facts.path_has_bin:
+                return []
+            if self.facts.profile is None:
+                return [Line("warning", PATH_NOT_FOUND_BY_HAND)]
+            return [Line("warning", PATH_NOT_FOUND)]
         if self.facts.path_has_bin:
             return [Line("skipped", PATH_ALREADY_SET)]
         if self.facts.profile is None:

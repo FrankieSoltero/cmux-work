@@ -406,6 +406,57 @@ def test_path_in_a_dry_run_does_not_ask_for_a_new_terminal(machine, home):
     assert wizard.NEXT_NEW_TERMINAL not in result.next
 
 
+NOT_ON_PATH = ("~/.local/bin is not on your PATH, so cmux-work will not be found; run ./setup "
+               "--fix-path, or open a new terminal if your shell profile already adds it")
+NOT_ON_PATH_BY_HAND = ("~/.local/bin is not on your PATH, so cmux-work will not be found; "
+                       "add ~/.local/bin to your PATH in your shell's startup file")
+
+
+def test_path_texts():
+    assert wizard.PATH_NOT_FOUND == NOT_ON_PATH
+    assert wizard.PATH_NOT_FOUND_BY_HAND == NOT_ON_PATH_BY_HAND
+
+
+def test_path_not_fixed_with_yes_warns_that_cmux_work_will_not_be_found(machine, home):
+    (home / "Desktop" / "Code").mkdir(parents=True)
+    result = _main(machine, ["--yes"])
+    assert result.has(Line("warning", NOT_ON_PATH))
+    assert not (home / ".zshrc").exists()
+    assert result.code == 0
+    assert result.next == [wizard.NEXT_RUN, wizard.NEXT_UNDO]
+
+
+def test_path_declined_interactively_warns(machine, home):
+    # Keep the folder, do not create it, no PATH line, no palette, no Home.
+    result = _main(machine, [], typed="\nn\nn\nn\nn\n")
+    assert "Add ~/.local/bin to PATH in ~/.zshrc? [y/N] " in result.out
+    assert result.has(Line("warning", NOT_ON_PATH))
+    assert not (home / ".zshrc").exists()
+    assert result.next == [wizard.NEXT_RUN, wizard.NEXT_UNDO]
+
+
+def test_path_in_a_shell_without_a_known_profile_warns_to_add_it_by_hand(machine, home):
+    env = {**ENV, "SHELL": "/opt/homebrew/bin/fish"}
+    result = _main(machine, ["--yes"], env=env)
+    assert result.has(Line("warning", NOT_ON_PATH_BY_HAND))
+    assert not result.has(Line("warning", NOT_ON_PATH))
+    assert result.next == [wizard.NEXT_RUN, wizard.NEXT_UNDO]
+
+
+@pytest.mark.parametrize("argv, env", [
+    (["--yes"], "on-path"),
+    (["--yes", "--fix-path"], "zsh"),
+    (["--yes", "--fix-path"], "fish"),
+    (["--yes", "--fix-path", "--dry-run"], "zsh"),
+], ids=["already-on-path", "path-step-runs", "path-step-runs-fish", "path-step-dry-run"])
+def test_path_warning_only_when_cmux_work_will_not_be_found(machine, home, argv, env):
+    envs = {"on-path": {**ENV, "PATH": f"/usr/bin:{home}/.local/bin"},
+            "zsh": ENV,
+            "fish": {**ENV, "SHELL": "/opt/homebrew/bin/fish"}}
+    result = _main(machine, argv, env=envs[env])
+    assert "is not on your PATH" not in result.out
+
+
 @pytest.mark.parametrize("workspace, in_cmux", [("workspace-1", True), ("", False), (None, False)])
 def test_palette_gets_its_paths_and_cmux(machine, steps, home, workspace, in_cmux):
     env = {key: value for key, value in ENV.items() if key != "CMUX_WORKSPACE_ID"}
