@@ -44,7 +44,12 @@ def _event(raw: bytes) -> Event | None:
     # Cheap test before JSON parsing: most lines are not hook events.
     if _HOOK_PREFIX_BYTES not in raw:
         return None
-    parsed = sessions.parse_event(raw.decode("utf-8", errors="replace"))
+    try:
+        parsed = sessions.parse_event(raw.decode("utf-8", errors="replace"))
+    except RecursionError:
+        # json.loads raises this, not ValueError, on very deeply nested input;
+        # left uncaught, the same line would stop every later poll.
+        return None
     if parsed is None:
         return None
     session_id, name, at, payload = parsed
@@ -117,7 +122,11 @@ class Reader:
 
     @staticmethod
     def _read_rotated(path) -> list[Event]:
-        """The events of the rotated log file; none when it is missing or unreadable."""
+        """The events of the rotated log file; none when it is missing or unreadable.
+
+        The partial-line rule applies here too, on purpose: a rotated file
+        whose last line lacks a newline loses that one line.
+        """
         events: list[Event] = []
         try:
             with open(path, "rb") as handle:

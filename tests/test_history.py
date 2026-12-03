@@ -152,8 +152,18 @@ def test_malformed_line_is_skipped(bad):
     assert _ids(events) == ["before", "after"]
 
 
+def test_line_too_deeply_nested_to_parse_is_skipped():
+    # json.loads raises RecursionError, not ValueError, on nesting this deep.
+    deep = '{"name": "agent.hook.Stop", "payload": ' + "[" * 200_000 + "]" * 200_000 + "}"
+    _current().write_text(_line("before", 1) + deep + "\n" + _line("after", 2))
+    reader = history.Reader()
+
+    assert _ids(reader.poll(NOW)) == ["before", "after"]
+    assert _ids(reader.poll(NOW)) == ["before", "after"]
+
+
 def test_line_separator_inside_a_string_does_not_split_the_line():
-    _current().write_text(_line("sep", 1, prompt="one two three\u0085four") + _line("next", 2))
+    _current().write_text(_line("sep", 1, prompt="one\u2028two\u2029three\u0085four") + _line("next", 2))
 
     events = history.Reader().poll(NOW)
 
