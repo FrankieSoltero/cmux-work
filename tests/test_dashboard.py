@@ -347,10 +347,15 @@ def test_needs_you_flags_follow_waiting_lines():
 def test_needs_you_empty():
     text = draw([row("a", sessions=(info(),), flags=("+1 worker",))], [])
     assert panel(text, "NEEDS YOU") == [" NEEDS YOU", " Nothing needs you."]
-    # Parked projects alone still get both panels.
-    text = draw([], [parked_row("x")])
-    assert panel(text, "NEEDS YOU") == [" NEEDS YOU", " Nothing needs you."]
-    assert panel(text, "SESSIONS") == [" SESSIONS          STATE        DOING" + " " * 31 + "ACTIVE"]
+
+
+def test_parked_only_board_has_no_sessions_panel():
+    for color in (False, True):
+        lines = lines_of(draw([], [parked_row("x")], color=color))
+        plain = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines]
+        assert plain[2:] == [" 0 sessions in 0 projects", " ◌ 1 parked", "",
+                             " NEEDS YOU", " Nothing needs you."]
+        assert not any("SESSIONS" in line for line in plain)
 
 
 # --- Sessions -------------------------------------------------------------------
@@ -397,11 +402,36 @@ def test_sessions_further_sessions():
 
 
 def test_sessions_doing_is_shortened_to_its_column():
+    # Doing takes 36 columns at width 81; its text is at most 35, one space before ACTIVE.
     rows = [row("a", sessions=(info(doing="x" * 40, last_active=None),)),
-            row("b", sessions=(info(doing="y" * 36, last_active=None),))]
+            row("b", sessions=(info(doing="y" * 36, last_active=None),)),
+            row("c", sessions=(info(doing="z" * 35, last_active=None),))]
     lines = panel(draw(rows, [], width=81), "SESSIONS")
-    assert lines[1] == sess("○", "a", "idle", "x" * 35 + "…", "—", 36)
-    assert lines[2] == sess("○", "b", "idle", "y" * 36, "—", 36)
+    assert lines[1] == sess("○", "a", "idle", "x" * 34 + "…", "—", 36)
+    assert lines[2] == sess("○", "b", "idle", "y" * 34 + "…", "—", 36)
+    assert lines[3] == sess("○", "c", "idle", "z" * 35, "—", 36)
+
+
+def test_columns_never_touch():
+    """A 16-character project, a 14-character role and a long doing each leave one space."""
+    rows = [row("abcdefghijklmnop", state="needs_input",
+                sessions=(info("main", "needs_input", "d" * 50, NOW - 240),
+                          info("abcdefghijklmn", "needs_input", "e" * 50, NOW - 240)))]
+    plain = draw(rows, [], width=81)
+    needs = panel(plain, "NEEDS YOU")
+    assert needs[1].startswith(" ▲ abcdefghijklmn… waiting 4 min       ddd")
+    assert needs[2].startswith(" ▲ abcdefghijklmn… waiting 4 min       eee")
+    sessions = panel(plain, "SESSIONS")
+    assert sessions[1] == " ▲ abcdefghijklmn… needs input  " + "d" * 34 + "… 4 min ago"
+    assert sessions[2] == "   └ abcdefghijkl… needs input  " + "e" * 34 + "… 4 min ago"
+    coloured = draw(rows, [], color=True, width=81)
+    stripped = re.sub(r"\x1b\[[0-9;]*m", "", coloured)
+    assert stripped[stripped.index(" NEEDS YOU"):] == plain[plain.index(" NEEDS YOU"):]
+    lines = lines_of(coloured)
+    assert any(line.startswith(f" {_YELLOW}▲{_RESET} abcdefghijklmn… {_YELLOW}waiting 4 min")
+               for line in lines)
+    assert f"   └ abcdefghijkl… {_YELLOW}needs input{_RESET}  " + "e" * 34 + "… 4 min ago" \
+        in lines
 
 
 def test_long_project_name_is_shortened_in_both_panels():
@@ -410,10 +440,10 @@ def test_long_project_name_is_shortened_in_both_panels():
                           info("w1", "needs_input", "e", NOW - 240)))]
     text = draw(rows, [], width=None)
     assert panel(text, "NEEDS YOU")[1:] == [
-        need("▲", "a-very-long-pro…", "waiting 4 min", "d"),
-        need("▲", "a-very-long-pro…", "waiting 4 min", "e"),
+        need("▲", "a-very-long-pr…", "waiting 4 min", "d"),
+        need("▲", "a-very-long-pr…", "waiting 4 min", "e"),
     ]
-    assert panel(text, "SESSIONS")[1] == sess("▲", "a-very-long-pro…", "needs input", "d",
+    assert panel(text, "SESSIONS")[1] == sess("▲", "a-very-long-pr…", "needs input", "d",
                                               "4 min ago", 55)
 
 

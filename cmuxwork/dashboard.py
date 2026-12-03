@@ -99,10 +99,14 @@ def _paint(text: str, colour: str, color: bool) -> str:
 
 
 def _cell(text: str, size: int, colour: str | None = None, color: bool = False) -> str:
-    """`text` padded to `size` columns, the padding outside any colour so columns line up.
+    """`text` cleaned, shortened to `size - 1` and padded to `size` columns.
 
-    `text` must already be cleaned and shortened: padding counts its characters.
+    Every padded column goes through here, so its text can never touch the
+    next column (at least one space always follows it) and an outside
+    character can never widen the line. The padding stays outside any colour,
+    so columns line up with colour on and off.
     """
+    text = status_cli._shorten(status_cli._clean(text), size - 1)
     shown = _paint(text, colour, color) if colour else text
     return shown + " " * (size - len(text))
 
@@ -210,7 +214,6 @@ def _flag_reason(flag: str, row: board.Row, now: float) -> tuple[str, str] | Non
 def _need_line(glyph: str, colour: str, name: str, reason: str, detail: str,
                detail_colour: str | None, color: bool) -> str:
     """One Needs-you line: the glyph, the name in 16 columns, the reason in 20, the detail."""
-    name = status_cli._shorten(name, _NAME_WIDTH)
     shown_detail = _paint(detail, detail_colour, color) if detail_colour else detail
     return (_INDENT + _paint(glyph, colour, color) + " " + _cell(name, _NAME_WIDTH)
             + _cell(reason, _REASON_WIDTH, colour, color) + shown_detail).rstrip(" ")
@@ -219,28 +222,28 @@ def _need_line(glyph: str, colour: str, name: str, reason: str, detail: str,
 def _needs_you(rows: list[board.Row], now: float, color: bool) -> list[str]:
     """Every session waiting for the user, then every row flagged for attention.
 
-    A session other than the row's first is named `project role`. Each flag
-    is cleaned before it is read, so its text can only reach the screen clean.
+    A session other than the row's first is named `project role`. Names and
+    reasons are cleaned by `_cell`; a flag is cleaned before it is read and a
+    detail before it is printed, so outside text only reaches the screen clean.
     """
     lines = [_INDENT + _paint(_NEEDS_TITLE, _BOLD, color)]
     for row in rows:
-        project = status_cli._clean(row.project)
         for index, info in enumerate(row.sessions):
             if info.state != board.NEEDS_INPUT:
                 continue
-            name = project
+            name = row.project
             if index and info.role is not None:
-                name = f"{project} {status_cli._clean(info.role)}"
+                name = f"{row.project} {info.role}"
             doing = status_cli.NONE_CELL if info.doing is None else status_cli._clean(info.doing)
             lines.append(_need_line(_WAITING_GLYPH, status_cli._YELLOW, name,
                                     _waited(info.last_active, now), doing, None, color))
     for row in rows:
-        project = status_cli._clean(row.project)
         for flag in row.flags:
             found = _flag_reason(status_cli._clean(flag), row, now)
             if found is not None:
                 reason, detail = found
-                lines.append(_need_line(_FLAG_GLYPH, _RED, project, reason, detail, _DIM, color))
+                lines.append(_need_line(_FLAG_GLYPH, _RED, row.project, reason, detail, _DIM,
+                                        color))
     if len(lines) == 1:
         lines.append(_INDENT + _paint(_NOTHING, _DIM, color))
     return lines
@@ -249,9 +252,8 @@ def _needs_you(rows: list[board.Row], now: float, color: bool) -> list[str]:
 def _session_columns(state: str, doing: str | None, last_active: float | None, now: float,
                      color: bool, doing_width: int) -> str:
     """The state label, doing and last-active columns for one session (or session-less row)."""
-    label = status_cli.STATE_LABELS.get(state, status_cli._clean(state))
-    text = (status_cli.NONE_CELL if doing is None
-            else status_cli._shorten(status_cli._clean(doing), doing_width))
+    label = status_cli.STATE_LABELS.get(state, state)
+    text = status_cli.NONE_CELL if doing is None else doing
     if state == board.RUNNING:
         active = "now"
     elif last_active is None:
@@ -277,15 +279,13 @@ def _sessions(rows: list[board.Row], now: float, color: bool, width: int) -> lis
              + _paint(active, _DIM, color)]
     for row in rows:
         lead = row.sessions[0] if row.sessions else row
-        project = status_cli._shorten(status_cli._clean(row.project), _NAME_WIDTH)
         glyph = _GLYPHS.get(lead.state, " ")
         lines.append((_INDENT + _paint(glyph, _COLOURS.get(lead.state, _DIM), color) + " "
-                      + _cell(project, _NAME_WIDTH)
+                      + _cell(row.project, _NAME_WIDTH)
                       + _session_columns(lead.state, lead.doing, lead.last_active, now, color,
                                          doing_width)).rstrip(" "))
         for info in row.sessions[1:]:
-            role = (status_cli.NONE_CELL if info.role is None
-                    else status_cli._shorten(status_cli._clean(info.role), _ROLE_WIDTH))
+            role = status_cli.NONE_CELL if info.role is None else info.role
             lines.append((_INDENT + _FURTHER + _cell(role, _ROLE_WIDTH)
                           + _session_columns(info.state, info.doing, info.last_active, now,
                                              color, doing_width)).rstrip(" "))
@@ -308,7 +308,9 @@ def render(rows: list[board.Row], parked: list[board.ParkedRow],
     else:
         panels.append(_state_bar(rows, parked, color, w))
         panels.append(_needs_you(rows, now, color))
-        panels.append(_sessions(rows, now, color, w))
+        # With only parked projects there is no session to list: no heading over nothing.
+        if rows:
+            panels.append(_sessions(rows, now, color, w))
     lines = []
     for panel in panels:
         if lines:
